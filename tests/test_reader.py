@@ -55,3 +55,8 @@ def test_typing_only_when_the_line_is_an_indicator():
 
 def test_delivery_receipts_are_dropped():
     assert reader.incoming(["Seen", "Delivered", "Read", "Sent", "Delivered · 10:42 AM", "Seen just now"], []) == []
+
+
+def test_the_chat_makers_label_is_not_something_support_said():
+    lines = ["Powered by Acme Chat", "We run on Intercom", "Dana", "Our store is powered by solar panels."]
+    assert reader.incoming(lines, []) == ["Dana: Our store is powered by solar panels."]

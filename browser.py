@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -30,6 +31,22 @@ _NOT_LAUNCHER = r"close|minimi[sz]e|\bend\b|hide|leave|history|download|transcri
 LAUNCHER = re.compile(
     rf"^(?!.*({_NOT_LAUNCHER}))(?=.{{1,60}}$)"
     r".*(\b(live)?chat|messenger|messaging|message us|contact support|talk to|get help)", re.I)
+# Many bubbles open on a menu first ("Hi! How can we help?" with "Send us a message" in it). Only something the
+# click brought up is clicked next, so the page's own links stay out of it.
+NEXT_STEP = re.compile(
+    rf"^(?!.*({_NOT_LAUNCHER}))(?=.{{1,60}}$)"
+    r".*(\b(live)?chat|messenger|messaging|message us|send (us )?a message|contact support|talk to|speak (to|with)|get help"
+    r"|new conversation|start (a |the )?conversation|ask a question)", re.I)
+LAUNCHER_CLICKS = 3
+NEXT_CLICK_AFTER_S = 4.0  # a widget gets this long to show its message box before the next click
+NEW_WINDOW_S = 1.0  # how long a click may take to open the chat in a window of its own
+OPENING_MAX_S = 100.0  # what the further clicks and loading that window's address may add to a search for the chat box
+# What a site shows a browser it will not serve, or one it wants a person in front of. The plugin tries to pass neither.
+TURNED_AWAY = re.compile(
+    r"\baccess (?:to this page )?(?:has been |is |was )?denied\b|\byou (?:have been|are|were) blocked\b|\brequest (?:has been |was )?blocked\b|"
+    r"\bverify(?:ing)? (?:that )?you(?:'re| are) (?:a |not a )?(?:human|robot|bot)\b|\bare you a (?:human|robot)\b|\bchecking your browser\b|"
+    r"\bunusual traffic\b|\benable javascript and cookies to continue\b|\bpardon our interruption\b|\bpress (?:&|and) hold\b|^just a moment", re.I)
+TURNED_AWAY_MAX = 1500  # such a page says little else; a longer one only mentions it
 # Consent banners are only ever refused: agreeing to tracking is not the plugin's to give.
 REFUSE_CONSENT = re.compile(
     r"^\s*((i )?(reject|decline|deny|refuse)( all)?( cookies)?|(necessary|essential)( cookies)? only"
@@ -178,6 +195,8 @@ _CORNER_LAUNCHER = r"""(body, [chat, skip]) => {
       if (!inner || inner === hit) break;
       hit = inner;
     }
+    // the widget's own box, with nothing in its middle: the bubble is one of the buttons in it
+    if (hit === e && e.querySelector('button, [role="button"]')) continue;
     while (hit && hit !== e) hit = up(hit);
     if (!hit) continue;
     const short = (e.innerText || '').trim();
@@ -194,6 +213,20 @@ _CORNER_LAUNCHER = r"""(body, [chat, skip]) => {
     return e.tagName === 'IFRAME' ? 'frame' : 'element';
   }
   return null;
+}"""
+
+
+# Marks every control that shows before a launcher is clicked, so what the click brings up can be told from it.
+_MARK_SEEN = r"""() => {
+  const walk = (root) => {
+    for (const e of root.querySelectorAll('*')) {
+      if (/^(BUTTON|A)$/.test(e.tagName) || /^(button|link)$/.test(e.getAttribute('role') || '')) {
+        if (e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) e.setAttribute('data-handle-it-seen', '');
+      }
+      if (e.shadowRoot) walk(e.shadowRoot);
+    }
+  };
+  walk(document);
 }"""
 
 
@@ -242,10 +275,35 @@ def _hermes_browser_setting(key: str, default: Any = None) -> Any:
         return default
 
 
+def _hermes_chromium() -> Optional[str]:
+    """The Chromium Hermes itself would run (its ``browser.executable_path``, or the one it installed)."""
+    try:
+        from hermes_cli.browser_runtime import chromium_executable
+
+        return chromium_executable()
+    except Exception:
+        return None
+
+
+def _install_hint() -> str:
+    """How the user gets a Chromium: Hermes's own words where it has none, else Playwright's download."""
+    if _hermes_chromium() is None:
+        try:
+            from hermes_cli.browser_runtime import chromium_missing_hint
+
+            return str(chromium_missing_hint())
+        except Exception:
+            pass
+    return f"Run `{sys.executable} -m playwright install chromium`."
+
+
 def _chromium_candidates() -> list[str]:
-    """Chromium builds to try when Playwright's own download is missing: Playwright's cache first
-    (newest revision), then Hermes's AGENT_BROWSER_EXECUTABLE_PATH, then the PATH."""
+    """Chromium builds to try when Playwright's own download is missing: Hermes's, then Playwright's cache
+    (newest revision first), then AGENT_BROWSER_EXECUTABLE_PATH, then the PATH."""
     found: list[str] = []
+    hermes = _hermes_chromium()
+    if hermes:
+        found.append(hermes)
     default = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache") / "ms-playwright"
     cache = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or default)
     def revision(p: Path) -> int:
@@ -336,41 +394,49 @@ class Browser:
             except Exception as exc:
                 errors.append(f"{exe or 'playwright default'}: {str(exc).splitlines()[0][:160]}")
         raise BrowserUnavailable(
-            "Could not start a browser for the support chat. Do not try to repair the system browser; tell the "
-            "user to run `python -m playwright install chromium` in Hermes's Python environment. Tried: "
-            + " | ".join(errors))
+            "Could not start a browser for the support chat. Do not try to repair the system browser; tell the user: "
+            + _install_hint() + " Tried: " + " | ".join(errors))
 
     def open(self, url: str) -> "Page":
         """Opens ``url`` in a guarded tab. Raises ``Refused`` when the address, any redirect hop or a
         frame of the page is private, loopback, link-local or a cloud metadata endpoint."""
-        why = netguard.refusal(url)
-        if why:
-            raise Refused(f"Not opening {url}: {why}.")
-
         def go():
             self._ensure()
             blank = [p for p in self._context.pages if p.url in ("about:blank", "")]
             page = blank[0] if blank else self._context.new_page()
-            guard = self._guards.get(page)
-            if guard is None:
-                guard = self._guards[page] = _Guard(self._context, page)
-                page.on("close", lambda closed: self._guards.pop(closed, None))
-            guard.refused.clear()
-            try:
-                page.goto(url, wait_until="domcontentloaded", timeout=45000)
-            except Exception:
-                if not guard.refused:
-                    raise
-            if guard.refused:
-                why = guard.refused[-1]
-                try:
-                    page.goto("about:blank")
-                except Exception:
-                    pass
-                raise Refused(f"Stopped loading {url}: it leads to {why}.")
-            return page
+            return page, self.load(page, url)
 
-        return Page(self, self._owner.call(go, timeout=90))
+        why = netguard.refusal(url)
+        if why:
+            raise Refused(f"Not opening {url}: {why}.")
+        page, status = self._owner.call(go, timeout=90)
+        return Page(self, page, status)
+
+    def load(self, page, url: str) -> int:
+        """Loads ``url`` in ``page`` with every hop checked; the HTTP status it came back with, 0 when unknown. On
+        the owner thread."""
+        why = netguard.refusal(url)
+        if why:
+            raise Refused(f"Not opening {url}: {why}.")
+        guard = self._guards.get(page)
+        if guard is None:
+            guard = self._guards[page] = _Guard(self._context, page)
+            page.on("close", lambda closed: self._guards.pop(closed, None))
+        guard.refused.clear()
+        answer = None
+        try:
+            answer = page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        except Exception:
+            if not guard.refused:
+                raise
+        if guard.refused:
+            why = guard.refused[-1]
+            try:
+                page.goto("about:blank")
+            except Exception:
+                pass
+            raise Refused(f"Stopped loading {url}: it leads to {why}.")
+        return answer.status if answer is not None else 0
 
     def run(self, fn: Callable, timeout: float = 60.0) -> Any:
         return self._owner.call(fn, timeout=timeout)
@@ -396,9 +462,23 @@ class Browser:
 class Page:
     """One chat page. Every method runs on the browser's owner thread."""
 
-    def __init__(self, browser: Browser, page) -> None:
+    def __init__(self, browser: Browser, page, status: int = 0) -> None:
         self._b = browser
         self._page = page
+        self._status = status  # HTTP status of the page last loaded
+        self.moved_to = ""  # where the chat turned out to be, when its button opened a window of its own
+        self.moved_text = ""  # what that page showed as it loaded: anything after it is the chat
+
+    def turned_away(self) -> str:
+        """Why the site did not serve this page, in a few words; "" when it did."""
+        if self._status in (403, 429, 451, 503):
+            return f"HTTP {self._status}"
+        try:
+            text = self._b.run(self._page.title, timeout=15) + "\n" + self.text()
+        except Exception:
+            return ""
+        said = TURNED_AWAY.search(text) if len(text) <= TURNED_AWAY_MAX else None
+        return f'it says "{said.group()}"' if said else ""
 
     def _readable(self, frame) -> bool:
         """False for a frame the guard would not have loaded; such a frame is never read or filled."""
@@ -410,28 +490,28 @@ class Page:
     def text(self) -> str:
         """Each frame's text: its body, then any open shadow roots (closed ones and canvas stay unreadable)."""
 
-        def read():
-            parts = []
-            for frame in self._page.frames:
-                if not self._readable(frame):
-                    continue
-                body = frame.locator("body")
-                try:
-                    got = body.evaluate(_READ_TEXT, timeout=3000)
-                    if not isinstance(got, str):
-                        raise TypeError("no text")
-                    parts.append(got)
-                    continue
-                except Exception as exc:
-                    if type(exc).__name__ == "TimeoutError":
-                        continue
-                try:
-                    parts.append(body.inner_text(timeout=3000))
-                except Exception:
-                    continue
-            return "\n".join(parts)
+        return self._b.run(self._text, timeout=30)
 
-        return self._b.run(read, timeout=30)
+    def _text(self) -> str:
+        parts = []
+        for frame in self._page.frames:
+            if not self._readable(frame):
+                continue
+            body = frame.locator("body")
+            try:
+                got = body.evaluate(_READ_TEXT, timeout=3000)
+                if not isinstance(got, str):
+                    raise TypeError("no text")
+                parts.append(got)
+                continue
+            except Exception as exc:
+                if type(exc).__name__ == "TimeoutError":
+                    continue
+            try:
+                parts.append(body.inner_text(timeout=3000))
+            except Exception:
+                continue
+        return "\n".join(parts)
 
     def _find_composer(self):
         best = None
@@ -472,26 +552,28 @@ class Page:
         any cookie banner that may cover it."""
 
         def find():
-            import time
-
             start = time.time()
             deadline = start + wait_s
-            clicked = False
+            clicks, clicked_at = 0, 0.0
             refused = 0
             while time.time() < deadline:
                 if self._find_composer() is not None:
                     return True
-                if clicked and self._prechat_groups():
+                if clicks and self._prechat_groups():
                     return False  # the chat opened on a pre-chat form: the caller fills it
-                if open_chat and not clicked:
+                if clicks and clicks < LAUNCHER_CLICKS and time.time() - clicked_at >= NEXT_CLICK_AFTER_S and self._click_next():
+                    clicks, clicked_at = clicks + 1, time.time()
+                    deadline = max(deadline, clicked_at + 2 * NEXT_CLICK_AFTER_S)
+                if open_chat and not clicks:
                     if refused < CONSENT_TRIES and self._refuse_consent():
                         refused += 1
                         self._page.wait_for_timeout(500)
-                    clicked = self._click_launcher(named=time.time() - start >= NAMED_LAUNCHER_AFTER_S)
+                    if self._click_launcher(named=time.time() - start >= NAMED_LAUNCHER_AFTER_S):
+                        clicks, clicked_at = 1, time.time()
                 self._page.wait_for_timeout(1000)
             return False
 
-        return self._b.run(find, timeout=wait_s + 30)
+        return self._b.run(find, timeout=wait_s + OPENING_MAX_S)
 
     def _first_visible(self, role: str, name: "re.Pattern"):
         for frame in self._page.frames:
@@ -529,10 +611,67 @@ class Page:
                     return False
                 button = frame.get_by_role("button").first
                 target = button if button.is_visible() else frame.locator("body")
-            target.click(timeout=5000)
+            self._click(target)
             return True
+        except Refused:
+            raise
         except Exception:
             return False
+
+    def _click(self, target) -> None:
+        """Clicks what opens the chat. When that opens a new window, the window is stopped before it loads anything
+        and its address is loaded in this tab instead, where every hop is checked."""
+        for frame in self._page.frames:
+            if self._readable(frame):
+                try:
+                    frame.evaluate(_MARK_SEEN)
+                except Exception:
+                    continue
+        context, known = self._page.context, set(self._page.context.pages)
+        wanted: list[str] = []
+        opened: list = []  # only our page's windows: the browser may be Hermes's own, with other tabs in it
+
+        def hold(route) -> None:
+            request = route.request
+            try:
+                ours = not request.is_navigation_request() or request.frame.page in known
+            except Exception:  # Playwright: the window this request opens has no frame yet
+                ours = False
+            if ours:
+                route.fallback()
+            else:
+                wanted.append(request.url)
+                route.abort()
+
+        self._page.on("popup", opened.append)
+        context.route("**/*", hold)
+        try:
+            target.click(timeout=5000)
+            self._page.wait_for_timeout(NEW_WINDOW_S * 1000)
+        finally:
+            context.unroute("**/*", hold)
+            self._page.remove_listener("popup", opened.append)
+            for page in opened:
+                page.close()
+        if opened and wanted:
+            self._status = self._b.load(self._page, wanted[0])
+            self.moved_to, self.moved_text = wanted[0], self._text()
+
+    def _click_next(self) -> bool:
+        """The next control of a chat menu, among what the last click brought up."""
+        for frame in self._page.frames:
+            for role in ("button", "link"):
+                try:
+                    found = frame.get_by_role(role, name=NEXT_STEP)
+                    for i in range(min(found.count(), 10)):
+                        if found.nth(i).is_visible() and found.nth(i).get_attribute("data-handle-it-seen") is None:
+                            self._click(found.nth(i))
+                            return True
+                except Refused:
+                    raise
+                except Exception:
+                    continue
+        return False
 
     def _click_launcher(self, named: bool) -> bool:
         # The corner bubble first: a page's own text also speaks of chats (an FAQ entry, a "Live chat" product
@@ -547,8 +686,10 @@ class Page:
                     loc = frame.get_by_role(role, name=LAUNCHER)
                     for i in range(min(loc.count(), 10)):
                         if loc.nth(i).is_visible():
-                            loc.nth(i).click(timeout=5000)
+                            self._click(loc.nth(i))
                             return True
+                except Refused:
+                    raise
                 except Exception:
                     continue
         return False

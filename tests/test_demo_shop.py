@@ -216,6 +216,20 @@ NO_CHAT = f"""<!doctype html><title>Shop</title>{_RECORD}<div style="height:3000
 <div class="cookie-consent" title="Cookies for analytics and our chat" style="position:fixed;right:0;bottom:80px;width:300px">
   <button data-k="accept">I accept cookies</button> <button data-k="refuse" onclick="this.parentElement.remove()">I refuse cookies</button></div>"""
 
+# A chat that opens in a window of its own, straight or by a redirect; one that window leads to a private address.
+CHAT_PAGE = """<!doctype html><title>Chat</title><h1>Live support</h1><div id="log"></div><textarea placeholder="Type a message"></textarea>
+<script>setTimeout(() => { document.getElementById('log').innerText = 'Dana: Hi there!'; window.openerSeen = !!window.opener; }, 300)</script>"""
+WINDOW_LAUNCHER = """<!doctype html><title>Shop</title><button onclick="window.open(new URLSearchParams(location.search).get('to'), 'chat', 'width=400,height=600')">Chat with us</button>"""
+# A bubble that opens a menu; the page has a link of its own with a chat's name, which must not be the second click.
+MENU_LAUNCHER = f"""<!doctype html><title>Shop</title>{_RECORD}<a href="#p" data-k="product">Live chat software</a>
+<div id="chat-widget" style="position:fixed;right:20px;bottom:20px">
+  <div id="menu"><button data-k="hours">Opening hours</button>
+    <button data-k="message" onclick="document.getElementById('box').style.display='block'">Send us a message</button></div>
+  <textarea id="box" style="display:none" placeholder="Type your message"></textarea>
+  <button data-k="bubble" aria-label="Open chat" style="width:60px;height:60px"
+    onclick="document.getElementById('menu').style.cssText=''">?</button></div>
+<script>document.getElementById('menu').style.cssText = decodeURIComponent(location.search.slice(1));</script>"""
+
 
 @pytest.fixture()
 def chat_browser(tmp_path, monkeypatch):
@@ -239,8 +253,25 @@ def pages(tmp_path):
     (root / "frame-launcher.html").write_text(FRAME_LAUNCHER, encoding="utf-8")
     (root / "launcher-frame.html").write_text(LAUNCHER_FRAME, encoding="utf-8")
     (root / "no-chat.html").write_text(NO_CHAT, encoding="utf-8")
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root))
-    handler.log_message = lambda *a: None
+    (root / "chat-page.html").write_text(CHAT_PAGE, encoding="utf-8")
+    (root / "window-launcher.html").write_text(WINDOW_LAUNCHER, encoding="utf-8")
+    (root / "menu-launcher.html").write_text(MENU_LAUNCHER, encoding="utf-8")
+
+    class Pages(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/refused"):
+                self.send_error(403)
+            elif self.path.startswith("/go?"):
+                self.send_response(302)
+                self.send_header("Location", self.path.split("?", 1)[1])
+                self.end_headers()
+            else:
+                super().do_GET()
+
+        def log_message(self, *a):
+            pass
+
+    handler = functools.partial(Pages, directory=str(root))
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{httpd.server_address[1]}/"
@@ -317,3 +348,33 @@ def test_back_to_top_and_a_cookie_banner_are_not_a_chat(pages, chat_browser):
     chat = _open(chat_browser, pages + "no-chat.html")
     assert chat.find_composer(open_chat=True, wait_s=3) is False
     assert _clicked(chat_browser, chat) == ["refuse"]
+
+
+@pytest.mark.parametrize("to", ["chat-page.html", "go?chat-page.html"], ids=["straight", "redirect"])
+def test_a_chat_that_opens_in_a_new_window_is_followed(pages, chat_browser, to):
+    chat = _open(chat_browser, pages + "window-launcher.html?to=" + to)
+    assert chat.find_composer(open_chat=True, wait_s=15) is True
+    assert chat.moved_to == pages + to and "Live support" in chat.moved_text
+    chat_browser.run(lambda: chat._page.wait_for_timeout(500))
+    assert "Dana: Hi there!" in chat.text()
+    assert chat_browser.run(lambda: [p.url for p in chat._page.context.pages]) == [pages + "chat-page.html"]
+
+
+@pytest.mark.parametrize("to", ["http://169.254.169.254/latest/", "go?http://169.254.169.254/latest/"], ids=["straight", "redirect"])
+def test_a_new_window_that_leads_to_a_metadata_address_is_refused(pages, chat_browser, to):
+    chat = _open(chat_browser, pages + "window-launcher.html?to=" + to)
+    with pytest.raises(browser.Refused):
+        chat.find_composer(open_chat=True, wait_s=15)
+    assert chat_browser.run(lambda: len(chat._page.context.pages)) == 1
+
+
+@pytest.mark.parametrize("hidden_by", ["display:none", "visibility:hidden", "opacity:0;pointer-events:none"])
+def test_a_chat_menu_is_clicked_through_and_the_pages_own_links_are_not(pages, chat_browser, hidden_by):
+    chat = _open(chat_browser, pages + "menu-launcher.html?" + hidden_by)
+    assert chat.find_composer(open_chat=True, wait_s=15) is True
+    assert _clicked(chat_browser, chat) == ["bubble", "message"]
+
+
+def test_a_page_the_site_refuses_says_so_and_an_ordinary_one_does_not(pages, chat_browser):
+    assert _open(chat_browser, pages + "refused").turned_away() == "HTTP 403"
+    assert _open(chat_browser, pages + "no-chat.html").turned_away() == ""

@@ -667,6 +667,7 @@ def test_the_chat_is_kept_open_while_the_plugin_itself_asks(tmp_path):
         page.lines += ["Dana", "Are you still there?"]
         t = threading.Thread(target=_attend, args=(s,))
         t.start(), t.join(5)
+        assert s.send("Something else.", ask=None)["status"] == "busy" and s.before_approval("Hi", "inform")[0] == "block"
         return ACCEPT_OFFER
 
     with s.at_page():

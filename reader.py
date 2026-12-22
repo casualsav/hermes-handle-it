@@ -37,6 +37,7 @@ JOINED = re.compile(r"\bjoined the (?:chat|conversation)\b", re.I)
 SYSTEM = re.compile(r"\b(joined|left) the (chat|conversation)\b", re.I)
 OWN_LABELS = {"you", "me", "customer", "visitor", "guest"}
 UI_WORDS = {"send", "submit", "sign in", "log in", "start chat", "chat", "close", "minimize", "attach"}
+BRANDING = re.compile(r"\s*(?:(?:chat )?powered by|we run on|we're on|built with)\s.{1,40}", re.I)
 _TIME = r"(?:\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?m\.?)?|just now|now|\d+\s?(?:s|sec|m|min|mins|h)\s?ago)"
 TIMESTAMP = re.compile(rf"^\s*{_TIME}\s*$", re.I)
 RECEIPT = re.compile(rf"^\s*(?:seen|delivered|read|sent)(?:\s*[·•|,-]?\s*(?:at\s+)?{_TIME})?\s*$", re.I)
@@ -91,10 +92,10 @@ def _is_label(line: str) -> bool:
 
 
 def incoming(new_lines: list[str], sent: list[str]) -> list[str]:
-    """The support side's new messages: our own text, typing indicators, timestamps and delivery receipts
-    dropped, a speaker label joined to the message under it ("Dana" + "Hi" -> "Dana: Hi")."""
+    """The support side's new messages: our own text, typing indicators, timestamps, delivery receipts and the
+    chat maker's own label dropped, a speaker label joined to the message under it ("Dana" + "Hi" -> "Dana: Hi")."""
     kept = [ln for ln in new_lines if not _is_own(ln, sent) and not _is_typing(ln) and not TIMESTAMP.match(ln)
-            and not RECEIPT.match(ln) and ln.lower() not in UI_WORDS]
+            and not RECEIPT.match(ln) and not BRANDING.fullmatch(ln) and ln.lower() not in UI_WORDS]
     out: list[str] = []
     i = 0
     while i < len(kept):
