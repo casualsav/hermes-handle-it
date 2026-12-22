@@ -474,3 +474,19 @@ def test_a_denied_turn_down_sends_nothing_and_leaves_the_offer_open(tmp_path):
     assert page.sent == [HOLD] and s.pending is None and s.decided == {}
     assert "turn-down was not sent" in s.turns[-1].text
     assert s.before_approval(TURN_DOWN, "decline")[0] == "turn_down"
+
+
+def test_what_the_user_approved_at_hermess_card_is_not_asked_about_again(tmp_path):
+    s, page, _ = session(tmp_path, {"is my email": (2.0, "Thanks. Could you confirm that email once more?"),
+                                    "Once more": (2.0, "I can refund the full $180. Shall I go ahead?"),
+                                    "go ahead": (2.0, "Great, I'll process the $180 refund now.")})
+    s.wait_for_reply()
+    for message, intent in (("sam@example.com is my email.", "share"), ("Yes, go ahead please.", "agree")):
+        assert s.before_approval(message, intent)[0] == "ask"
+        s.send(message, intent)
+        if intent == "share":
+            assert s.before_approval("Once more: sam@example.com.", "share") == ("", "")
+            s.send("Once more: sam@example.com.", "share")
+    assert s.before_approval("Great, thank you!", "inform") == ("", "")
+    again = ChatSession.restore(s.folder, page)
+    assert again.guard.accepted == s.guard.accepted and again.guard.check("Great, thank you!") == []

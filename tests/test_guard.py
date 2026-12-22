@@ -1,4 +1,6 @@
-from support_chat_plugin.guard import Guard
+import pytest
+
+from support_chat_plugin.guard import Guard, is_offer
 
 
 def make(**kw):
@@ -200,3 +202,149 @@ def test_pay_findings_are_marked():
         "kind": "commitment", "text": "Please cancel my plan.", "why": "it pays, buys, cancels or authorises something"}
     g = make(heard=["I can offer a $36 store credit."])
     assert [f.pay for f in g.check("Yes, that works")] == [False]
+
+
+# --- how support really words an offer -----------------------------------------------------------
+
+OFFERS = """We'll refund you $20 as a goodwill gesture.
+We’d be happy to refund $36 to your card.
+I'll issue a one-time courtesy credit of $15 on your next bill.
+We’ll send you a replacement jacket at no charge.
+What I can do is give you 3 months at 50% off.
+If you stay with us, your rate would be $45 per month.
+Let me give you a free month instead of cancelling.
+The most I can do is 30% back.
+I'm able to waive the late fee this one time.
+I’m authorized to offer up to $50.
+You could keep the jacket and get half back.
+We can only do store credit on this order.
+I can put you on our Basic plan for $5 a month.
+Can I send you a new one?
+How does a $40 credit sound?
+There is a $25 restocking fee, would you still like to return it?
+To cancel, there's an early termination fee of $150. Do you wish to continue?
+Please type YES to confirm the cancellation.
+Are you happy for me to close your account now?
+Why don't we give you a free month?
+Can you confirm you're happy with a store credit?
+Can you confirm the cancellation?
+What if we refunded half?
+Which would you prefer: a replacement or a refund?
+Shall I transfer your plan to annual billing?
+I'd be more than happy to send out a replacement.
+We can meet you halfway and refund half of the shipping.
+I'm going to give you a $50 travel voucher for the trouble.
+Just to confirm, you want me to close the account today?
+Your options are store credit or a repair.
+We propose a partial reimbursement of 40 euros.
+Let me tell you why you should stay: I can give you 50% off.""".splitlines()
+
+NOT_OFFERS = """What’s the reason for the refund?
+Can you tell me which order you want refunded?
+Do you have the order number for the refund?
+May I ask why you want to cancel your plan?
+Would you like me to check that for you?
+Shall I transfer you to our billing team?
+Which credit card did you use?
+Our refund policy is on the website.
+Your refund has been processed. You'll receive $180 in 5–7 business days.
+I'm sorry to hear about the zipper.
+I'll need a moment to look into this.
+What is the reason you're cancelling?""".splitlines()
+
+
+@pytest.mark.parametrize("line", OFFERS)
+def test_an_offer_is_one_however_support_words_it(line):
+    assert is_offer(line)
+    assert kinds(make(heard=[line]).check("Yes, that's fine, thank you.")) == ["commitment"]
+
+
+@pytest.mark.parametrize("line", NOT_OFFERS)
+def test_a_plain_question_or_a_finished_refund_is_not_an_offer(line):
+    assert not is_offer(line)
+
+
+def test_a_curly_apostrophe_turns_an_offer_down_like_a_straight_one():
+    g = make(heard=["I can offer a 20% partial refund ($36). Would that work for you?"])
+    for text in ("I don’t accept the partial refund. I'd like the full $180.", "Thanks, but I can’t agree to that."):
+        assert g.check(text) == [], text
+    for text in ("No, that's ok.", "I was hoping for the full amount.", "Hmm, I'd need the full $180 back."):
+        assert g.check(text) == [], text
+    full = make(heard=["I can offer a full refund of $180."])
+    assert kinds(full.check("The full refund would be great.")) == ["commitment"]
+
+
+def test_taking_an_offer_with_a_no_or_a_question_beside_it_is_still_taking_it():
+    g = make(heard=["I can offer a 20% partial refund ($36). Would that work for you?"])
+    for text in ("Fine by me, no need for a return label.", "That's not bad, let's go with it.",
+                 "Perfect! Where do I send it back?", "I can't argue with that, please do it."):
+        assert kinds(g.check(text)) == ["commitment"], text
+
+
+def test_support_carrying_out_what_the_user_accepted_is_not_a_new_offer():
+    g = make(heard=["I'll process the full refund of $180 now, one moment."],
+             accepted=["My supervisor approved a full refund of $180. Shall I go ahead?"])
+    assert g.check("Great, thank you!") == []
+    for line in ("I'll process a refund of $90 now.", "I'll issue the $180 as a store credit.",
+                 "There's a $15 fee, I'll take it from the refund. Is that ok?"):
+        assert kinds(make(heard=[line], accepted=g.accepted).check("Great, thank you!")) == ["commitment"], line
+
+
+# --- details support asks for in other words -------------------------------------------------------
+
+@pytest.mark.parametrize("asked, reply", [
+    ("What’s your address?", "Springfield, near the park"),
+    ("Can I get your date of birth?", "14 March"),
+    ("Which city do you live in?", "Springfield"),
+    ("Mind sharing your address?", "42 Maple Street"),
+    ("Please enter your postcode", "SW1A 1AA"),
+    ("Can I get your last name?", "Lopez"),
+    ("Can you confirm the shipping address?", "Sam Rivera, 42 Maple Street, Springfield"),
+    ("What is your full name and date of birth?", "Sam Rivera, 14 March"),
+    ("Thanks. Anything to add?", "You can send it to 42 Maple Street."),
+    ("Who am I speaking with?", "Alex Doe"),
+])
+def test_an_unlisted_detail_needs_the_user_however_it_is_asked_for(asked, reply):
+    assert "detail" in kinds(make(heard=[asked]).check(reply))
+
+
+def test_a_listed_address_or_part_of_a_listed_name_passes():
+    g = make(allowed={"name": "Sam Rivera", "address": "42 Maple Street, Springfield"}, heard=["What's your last name and address?"])
+    assert g.check("Rivera, 42 Maple Street.") == []
+
+
+@pytest.mark.parametrize("asked, reply", [
+    ("Can you tell me what happened?", "The zipper broke after two weeks of normal use."),
+    ("What is the issue with the jacket?", "The zipper broke."),
+    ("Please confirm the reason for the return.", "The zipper is broken."),
+    ("When did you buy it?", "In early December 2026."),
+    ("I'll need a moment to look into this.", "Of course, take your time."),
+    ("What seems to be the problem with your account?", "I was billed twice in December."),
+])
+def test_describing_the_problem_needs_nobodys_ok(asked, reply):
+    assert make(heard=[asked]).check(reply) == []
+
+
+# --- saying what the user wants is not yet paying or cancelling ---------------------------------
+
+def test_a_charge_or_a_failed_upgrade_spoken_of_is_not_a_payment():
+    for text in ("I was charged twice. Can you refund the duplicate charge?", "There is a charge of $20 on my statement.",
+                 "I had to pay twice.", "Is there a fee to cancel?", "How do I cancel?", "My upgrade failed yesterday."):
+        assert make().commitments(text) == [], text
+    for text in ("Please charge my card.", "You can charge the card on file.", "I accept the $25 charge.",
+                 "Can you cancel my subscription?", "How about you cancel it now?", "I'll take the upgrade, please upgrade me."):
+        assert kinds(make().commitments(text)) == ["commitment"], text
+
+
+def test_a_cancellation_the_user_approved_is_not_asked_about_again_until_terms_come_up():
+    g = make(task="cancel my subscription")
+    first = g.check("Hi, I'd like to cancel my subscription.")
+    assert kinds(first) == ["commitment"]
+    g.approve(first)
+    assert g.check("I still want to cancel my subscription, thank you.") == []
+    assert g.check("Please cancel it.") == []
+    assert kinds(g.check("Please close my account.")) == ["commitment"]
+    assert kinds(g.check("Please cancel my order.")) == ["commitment"]
+    assert kinds(g.check("I'll pay for the last month.")) == ["commitment"]
+    g.heard.append("There's an early termination fee of $150. Do you wish to continue?")
+    assert kinds(g.check("Yes, please cancel my subscription.")) == ["commitment"]
