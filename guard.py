@@ -133,31 +133,35 @@ SAME_AGAIN = re.compile(
     r"(?:does|would) (?:that|this|it) work(?: for you)?|is (?:that|this|it) (?:ok(?:ay)?|alright|all right|fine)(?: with you)?|"
     r"(?:are you )?still there|(?:the|this|your) chat will (?:close|end|time out)(?: in \d+ (?:minutes?|seconds?))?(?: due to inactivity)?)\W*", re.I)
 CHANGES = re.compile(
-    r"\d|\b(?:actually|correct(?:ion|ed)?|instead|unfortunately|however|but|only|mistaken?|make (?:that|it)|swap|wrong|not|can't|cannot|"
-    r"won't|unable|except|first|before|also|and)\b", re.I)
-
-
+    r"\d|n't\b|\b(?:actually|correct(?:ion|ed)?|instead|unfortunately|however|but|only|mistaken?|make (?:that|it)|swap|wrong|not?|cannot|"
+    r"unable|except|first|before|also|and|or|no longer|expire[sd]?|withdraw\w*|gone|too late|different|another|other|new|partial|half|"
+    r"less|lower|more|higher|until|valid)\b", re.I)
 # Said around an offer without touching it. Taken out before the words left are compared with the offer's own.
 WAITING_TALK = re.compile(
-    r"\bno (?:problem|rush|worries|hurry)\b|\btake your time\b|\bi(?:'ll| will) (?:wait|hold|be here)\b|\bwhen(?:ever)? you(?:'re| are) ready\b|"
-    r"\b(?:just )?let me know (?:if|when|once) (?:you(?:'d| would) like|you want|they(?:'ve| have)? decided?)\b|\bare you still there\b", re.I)
+    r"\bno (?:problem|rush|worries|hurry)\b|\bdon't (?:worry|rush)\b|\btake your time\b|\bi(?:'ll| will) (?:wait|hold|be here)\b|\bwhen(?:ever)? you(?:'re| are) ready\b|"
+    r"\b(?:just )?let me know (?:if|when|once) (?:you(?:'d| would) like(?: (?:me|us) to (?:process|do|send|issue|apply))?|you want|they(?:'ve| have)? decided?)\b|\bare you still there\b", re.I)
 PLAIN_WORDS = frozenset("i me we us you your the that this it to for with please ok okay sure thanks thank still here go ahead proceed hi hello".split())
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"[\w'$€£%.]*[\w%]", _fold(text).lower())
+
+
 def restates(text: str, offer: str) -> bool:
-    """Every word support says is one of ``offer``'s own or carries no terms: "Let me know if you'd like me to
-    process the full refund" after that refund was offered."""
+    """Support names one thing out of ``offer``, in the offer's own words and order, and says nothing else: "Let me
+    know if you'd like me to process the full refund". Two things put together may be a new offer."""
     said = WAITING_TALK.sub(" ", re.sub(r"^[\w .'-]{1,40}: ", "", _fold(text)))
-    known = PLAIN_WORDS | set(re.findall(r"[\w'$€£%.]*[\w%]", _fold(offer).lower()))
-    return all(word in known for word in re.findall(r"[\w'$€£%.]*[\w%]", said.lower()))
+    named = " ".join("|" if word in PLAIN_WORDS else word for word in _words(said))
+    things = [thing.strip() for thing in named.split("|") if thing.strip()]
+    return not things or (len(things) == 1 and f" {things[0]} " in f" {' '.join(_words(offer))} ")
 
 
 def may_change_offer(text: str, offer: str) -> bool:
     """Support said this while the user decided on a reply to ``offer``: may it change what they said yes to? Not a
-    line that asks the same again, says the same again, or has no term, number or turn in it ("Sure, no rush.")."""
-    folded = _fold(text)
-    return (bool(OFFER.search(folded) or CONSENT.search(folded) or CHANGES.search(folded))
-            and not SAME_AGAIN.fullmatch(folded) and not restates(text, offer))
+    line that asks the same again, names the same again, or has no term, number or turn in it ("Sure, no rush.")."""
+    said = WAITING_TALK.sub(" ", _fold(text))
+    return (bool(OFFER.search(said) or CONSENT.search(said) or CHANGES.search(said))
+            and not SAME_AGAIN.fullmatch(_fold(text)) and not restates(text, offer))
 
 
 REQUEST = re.compile(
