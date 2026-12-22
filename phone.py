@@ -53,7 +53,7 @@ WHO = {"user": "support", "assistant": "you"}
 class CallSession:
     def __init__(self, phone_number: str, company: str, task: str, allowed: dict, private: list, folder: Path,
                  max_minutes: int = 30, record: bool = False, session_id: Optional[str] = None, clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], None] = time.sleep, poll_s: float = POLL_S, hold_s: float = HOLD_S,
+                 sleep: Callable[[float], None] = time.sleep, poll_s: Optional[float] = None, hold_s: float = HOLD_S,
                  urlopen: Callable = urllib.request.urlopen) -> None:
         self.id = session_id or uuid.uuid4().hex[:8]
         self.phone_number = phone_number
@@ -76,7 +76,8 @@ class CallSession:
         self.progress: Progress = _nothing
         self._read_failures = 0
         self._read_error = ""
-        self._clock, self._sleep, self._poll, self._hold = clock, sleep, poll_s, hold_s
+        self._clock, self._sleep, self._hold = clock, sleep, hold_s
+        self._poll = POLL_S if poll_s is None else poll_s
         self._urlopen = urlopen
         self._cv = threading.Condition()
 

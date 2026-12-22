@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from support_chat_plugin import handlers, phone_tools
+from support_chat_plugin import handlers, phone, phone_tools
 from support_chat_plugin.bland import Bland, BlandError
 from support_chat_plugin.phone import NO, YES, CallSession
 from support_chat_plugin.session import Turn
@@ -46,6 +46,8 @@ def standin(tmp_path, monkeypatch, make_ctx):
     port = _free_port()
     monkeypatch.setattr(handlers, "_ctx", make_ctx({"call_bridge_url": f"http://127.0.0.1:{port}",
                                                     "call_bridge_port": port}))
+    monkeypatch.setattr(phone, "POLL_S", 0.05)
+    monkeypatch.setattr(standin_mod, "PRICED_AFTER_S", 0.2)  # later than one poll, so the wait for it is covered
     monkeypatch.setattr(handlers, "_approvals_off", lambda: False)
     monkeypatch.setattr(phone_tools, "_approved", {})
     monkeypatch.setattr(phone_tools, "_client", Bland(api_key="test-key", base_url=s.url))

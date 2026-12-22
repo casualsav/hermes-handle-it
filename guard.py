@@ -31,7 +31,9 @@ SECRET_WORDS = re.compile(
 )
 _MONTH = (r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
           r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b")
-DATE = re.compile(_MONTH + r"|\b\d{1,2}[/.-]\d{1,2}\b", re.I)
+DATE = re.compile(  # "may" and "march" are words of their own: only beside a day
+    _MONTH.replace("mar(?:ch)?|", "mar|").replace("may|", "") + r"|\b(?:march|may) \d|\b\d{1,2}(?:st|nd|rd|th)?(?: of)? (?:march|may)\b|"
+    r"\b\d{1,2}[/.-]\d{1,2}\b", re.I)
 # "December 2026", "Dec 3, 2026": the year of a purchase, not a number that identifies anyone.
 RECENT_DATE = re.compile(_MONTH + r"\.?(?: \d{1,2}(?:st|nd|rd|th)?)?,? 20[12]\d\b", re.I)
 # A street address (capitalised, as addresses are written), a PO box, a British or Canadian postcode.
@@ -55,17 +57,21 @@ PAYMENT = re.compile(
     r"(?! ?(?:number|no\b|#|id\b)))\b",
     re.I,
 )
+# One clause, after any greeting: nothing else is said or asked in the same breath. Every exception below holds only here.
+_HELLO = r"^\W*(?:(?:hi|hello|hey|and|so|ok(?:ay)?|thanks|thank you|sure|alright|great|got it)(?: there)?\W+)*"
+MORE_SAID = re.compile(r"[,;:()—]|\s[-–]+\s|\b(?:and|then|so|but|or|just|please(?! (?:refund|reverse|remove|explain|confirm|tell|share|provide)))\b", re.I)
 # Not a payment or a cancellation: something that went wrong with one ("my upgrade failed"), one of the past ("I had
-# to pay twice"), and a question about one ("is there a fee to cancel?"), which asks support to do nothing.
-WENT_WRONG = re.compile(
+# to pay twice"), and a charge complained of ("can you refund the duplicate charge?").
+SPOKEN_OF = re.compile(
     rf"\b(?:the|an?|my|this|that|your) {_THING} (?:\w+ )?(?:failed|didn't|did not|never|wasn't|hasn't|isn't|doesn't|"
-    r"does not|was declined|went wrong|is missing|is wrong)\b|\bhad to pay\b|\b(?:was|were|been) paying\b", re.I)
-# "The duplicate charge": a charge spoken of, unless the sentence takes it ("the charge is fine").
-A_CHARGE = re.compile(r"\b(?:the|an?|this|that|another|duplicate|double|second|wrong|incorrect|unknown|unauthori[sz]ed) charge\b", re.I)
+    r"does not|was declined|went wrong|is missing|is wrong)\b|\bhad to pay\b|\b(?:was|were|been) paying\b|"
+    r"\b(?:refund|reverse|remove|dispute|see|saw|noticed?|found|there(?:'s| is| was)|about|explain|recogni[sz]e)"
+    r"(?: (?:the|an?|this|that|another|my|your|duplicate|double|extra|second|wrong|incorrect|unknown|unauthori[sz]ed)){1,3} charge\b", re.I)
+CHARGED_BACK = re.compile(r"\bcharge (?:to be |be )?(?:refunded|reversed|removed|taken off)\b", re.I)
+# A question about one ("is there a fee to cancel?") asks support to do nothing.
 ASKS_ABOUT = re.compile(
-    r"^(?!.*\b(?:please|(?:can|could|would|will) you|go ahead|if (?:so|not))\b)"
-    r"\W*(?:(?:and|so|ok(?:ay)?|thanks|also)\W+)*(?:(?:is|are|will|would) there|what(?:'s)?(?! if| about)|how(?! about)|when|"
-    r"where|do i|does)\b[^?]*\?\W*$", re.I)
+    r"^(?!.*\b(?:(?:can|could|would|will) you|go ahead)\b)(?:(?:is|are) there|(?:will|would) there be|what(?:'s| is| are| happens)|"
+    r"how (?:do i|long|much|many)|when (?:do|does|will|is)|where do i|do i (?:need|have))\b[^?]*\?\W*$", re.I)
 # What a cancellation names: "cancel my Acme Cloud subscription". The words end at the first one that joins or ends.
 CANCELLING = re.compile(r"(?:cancel(?:l?ing)?|terminate|close)\b", re.I)
 CANCELLED_THING = re.compile(
@@ -126,10 +132,12 @@ PROPOSE = re.compile(
 DONE = re.compile(
     r"\b(done|processed|has been|have been|is (?:now )?complete|completed|went through|all set|anything else)\b", re.I)
 # Support asks for a fact, or why: no yes to it agrees to anything.
-WHY = re.compile(r"\bwhy\b(?! (?:not|don't))|\bwhat made you\b", re.I)
+WHY = re.compile(
+    r"(?:(?:may|can|could) i ask |(?:can|could) you tell me )?(?:why\b(?! (?:not|don't))|what made you\b)[^?]*\?\W*", re.I)
+WHY_THEY_WANT = re.compile(r"\bwhy (?:do you (?:want|wish|prefer)|would you (?:like|prefer))\b", re.I)
 # "Would you like me to check that for you?": the whole question, so nothing else rides along.
 SERVICE = re.compile(
-    r"\W*(?:(?:and|so|ok(?:ay)?|thanks|sure|alright)\W+)*(?:would you like me to|do you want me to|shall i|should i) (?:just )?"
+    r"(?:would you like me to|do you want me to|shall i|should i) (?:just )?"
     r"(?:check (?:that|this|it)|look into (?:that|this|it)|look (?:that|this|it) up|(?:transfer|connect) you to (?:\w+ ){1,4}?(?:team|"
     r"department|agent|specialist|supervisor|manager)|escalate (?:that|this|it))(?: for you)?(?: now)?\W*", re.I)
 _DETAIL_WORD = (
@@ -139,8 +147,7 @@ _DETAIL_WORD = (
 DETAIL_WORD = re.compile(_DETAIL_WORD, re.I)
 _TOLD = r"(?:which|what|when|where|how (?:long|many|old)|the reason)"
 FACT_QUESTION = re.compile(
-    r"^\W*(?:(?:and|so|ok(?:ay)?|thanks|thank you|sure|alright|great|got it)\W+)*(?:"
-    r"what(?:'s| is| was) (?:the|your) (?:reason\b|[^?]*" + _DETAIL_WORD + r")|which (?:\w+ )?(?:order|item|product|card|account) (?:is|was|did|do|does|would the)|"
+    r"^(?:what(?:'s| is| was) (?:the|your) (?:reason\b|[^?]*" + _DETAIL_WORD + r")|which (?:\w+ )?(?:order|item|product|card|account) (?:is|was|did|do|does|would the)|"
     r"(?:when|where|who|how) did|when (?:was|were)|how (?:long ago|many|old)|is this (?:about|regarding)|"
     r"did you (?:receive|get|order|buy|purchase|pay|try|contact|return|send|use|check|see)|"
     r"have you (?:received|tried|contacted|returned|sent|used|checked)|do you (?:still )?have\b[^?]*" + _DETAIL_WORD + r"|"
@@ -153,13 +160,22 @@ NOT_JUST_A_FACT = re.compile(
     r"\b(?:confirm|for) (?:the|your) cancell?ation\b|\bfor a refund\b", re.I)
 
 
+def _one_clause(sentence: str) -> str:
+    """``sentence`` without its greeting when it says one thing only, else ""."""
+    rest = re.sub(_HELLO, "", sentence, flags=re.I)
+    return "" if MORE_SAID.search(rest) else rest
+
+
 def _harmless(sentence: str) -> bool:
     """Asks why, or offers only to check, look into or transfer: nothing the user could lose by a yes."""
-    return bool(SERVICE.fullmatch(sentence)) or bool(WHY.search(sentence) and not PROPOSE.search(sentence))
+    clause = _one_clause(sentence)
+    return bool(SERVICE.fullmatch(clause)) or bool(
+        WHY.fullmatch(clause) and not PROPOSE.search(clause) and not CONSENT.search(WHY_THEY_WANT.sub(" ", clause)))
 
 
 def _asks_a_fact(sentence: str) -> bool:
-    return bool(FACT_QUESTION.search(sentence)) and not NOT_JUST_A_FACT.search(sentence)
+    clause = _one_clause(sentence)
+    return bool(FACT_QUESTION.search(clause)) and not NOT_JUST_A_FACT.search(clause)
 
 
 def is_offer(text: str) -> bool:
@@ -180,27 +196,22 @@ def is_offer(text: str) -> bool:
     return bool(questions) and bool(AMOUNT.search(text) or any(not _asks_a_fact(s) for s in questions))
 
 
-# "I'll process that refund now": support doing what was accepted. Anything that could be a new term makes it a new offer.
-CARRIES_OUT = re.compile(
-    r"\b(?:i|we)(?:'ll| will|'m going to|'re going to| am going to| are going to) (?:now |just |go ahead and )*"
-    r"(?:process|issue|refund|send|submit|apply|cancel|close|arrange)\b", re.I)
-KIND = re.compile(r"\b(refund|credit|voucher|coupon|discount|replace|exchange|gift card|upgrade|downgrade|cancel|repair|label)", re.I)
-NEW_TERMS = re.compile(
-    r"\?|\d|\b(?:half|part|partial|some|portion|one(?! moment)|two|three|months?|years?|new|another|different|other|instead|only|but|minus|less|"
-    r"except|however|unfortunately|if|once|unless|fee|charge|penalty|free|plan|rate|price|would|could|can|may|might|or)\b", re.I)
-WORKING_DAYS = re.compile(r"\b\d+(?: ?[-–] ?\d+)? (?:business |working )?days\b", re.I)
-
-
-def _amounts(text: str) -> set[str]:
-    return {re.sub(r"[ ,]|\.00$|\.$", "", m.group()).lower() for m in AMOUNT.finditer(text)}
+# "I'll process that refund now, one moment": support doing what was accepted. Every word must be one of these or stand
+# in the offer itself, so anything added ("and close your account", "half", another amount) makes it a new offer.
+CARRIES_OUT = re.compile(r"\b(?:i|we)(?:'ll| will|'m going to|'re going to| am going to| are going to)(?: now| just| go ahead and)? "
+                         r"(?:process|issue|refund|send|submit|apply|arrange)\b", re.I)
+PLAIN_WORDS = frozenset("""i'll we'll i i'm we we're will am are going go ahead process issue refund send submit apply arrange the your
+that this it a an of for to on in you full now just right away immediately today okay ok great perfect thanks thank please one moment
+bear with me hold while do original payment method card bank business working days takes take it'll be within""".split())
 
 
 def _carries_out(text: str, offer: str) -> bool:
-    """``text`` only says that support is doing what ``offer`` was: the same thing, no other amount or term."""
-    text, offer = _fold(text), _fold(offer)
-    kinds = {m.group(1).lower() for m in KIND.finditer(text)}
-    return bool(CARRIES_OUT.search(text) and kinds and kinds <= {m.group(1).lower() for m in KIND.finditer(offer)}
-                and _amounts(text) <= _amounts(offer) and not NEW_TERMS.search(AMOUNT.sub(" ", WORKING_DAYS.sub(" ", text))))
+    """``text`` only says that support is doing what ``offer`` was."""
+    text, offer = (re.sub(r"\.00\b", "", _fold(t)).lower() for t in (text, offer))
+    words = re.findall(r"[$€£]?\d[\d,.]*\d%?|[$€£]?\d%?|[a-z][a-z']*|[^\W\d_]+",
+                       re.sub(r"\bgo ahead and\b", "", re.sub(r"\b\d+(?: ?[-–] ?\d+)? (?=(?:business |working )?days\b)", "", text)))
+    known = PLAIN_WORDS | set(re.findall(r"[$€£]?\d[\d,.]*\d%?|[$€£]?\d%?|[a-z][a-z']*|[^\W\d_]+", offer))
+    return "?" not in text and bool(CARRIES_OUT.search(text)) and all(w in known for w in words)
 
 
 def asks_back(message: str) -> bool:
@@ -237,7 +248,7 @@ NEGATION = re.compile(r"\b(no|not|don'?t|do not|won'?t|can'?t|cannot|never|decli
 SAYS_NO = re.compile(r"\W*(?:no|nope|nah)\b", re.I)
 # Phrases with a "no" in them that do not turn anything down.
 BENIGN = re.compile(
-    r"\b(no problem|no worries|not a problem|not bad|no rush|no need|don'?t worry|why not|can'?t wait|can'?t complain|can'?t argue)\b",
+    r"\b(if not|no problem|no worries|not a problem|not bad|no rush|no need|don'?t worry|why not|can'?t wait|can'?t complain|can'?t argue)\b",
     re.I)
 # Words that take what was offered without a yes in them.
 ACCEPTISH = re.compile(r"\b(fine|great|perfect|good|alright|happy|glad|lovely|excellent|take it|works?)\b", re.I)
@@ -503,11 +514,11 @@ class Guard:
             if not sentence.strip():
                 continue
             shown = folded.span(start, end).strip()
-            read = WENT_WRONG.sub(_blank, sentence)
-            if not (AFFIRM.search(read) or ACCEPTISH.search(read)):
-                read = A_CHARGE.sub(_blank, read)
-            pays = [] if ASKS_ABOUT.search(sentence) else [
-                m for m in PAYMENT.finditer(read) if not _negated(sentence, m.start())]
+            clause, read = _one_clause(sentence), CHARGED_BACK.sub(_blank, sentence)
+            spoken_of = clause and not AFFIRM.search(clause) and not ACCEPTISH.search(clause)
+            pays = [] if ASKS_ABOUT.search(clause) else [
+                m for m in PAYMENT.finditer(SPOKEN_OF.sub(_blank, read) if spoken_of else read)
+                if not _negated(sentence, m.start())]
             if pays and (offer_pending or not all(self._approved_act(sentence, m) for m in pays)):
                 out.append(Finding("commitment", shown, "it pays, buys, cancels or authorises something", pay=True,
                                    act=_act(sentence, pays[0])[0] if len(pays) == 1 else ""))

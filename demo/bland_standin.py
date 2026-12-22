@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PER_MINUTE = 0.14  # bland.ai's Start plan, per connected minute (docs.bland.ai/platform/billing)
 
 PARTIAL = "I can offer a 20% partial refund, that's $36, and you keep the jacket. Would that work?"
+PRICED_AFTER_S = 4.0  # like bland.ai, price and summary arrive a moment after the call ends
 FULL = "Okay, my supervisor approved the full $180 refund to the original card. Shall I go ahead?"
 
 
@@ -38,7 +39,7 @@ class Call:
         self.step_s = step_s
         self.started = time.monotonic()
         self.tool_calls: list[dict] = []
-        self.priced_at = float("inf")  # like bland.ai, price and summary arrive a moment after the call ends
+        self.priced_at = float("inf")
 
     def say(self, user: str, text: str) -> None:
         self.transcripts.append({"id": len(self.transcripts) + 1, "user": user, "text": text,
@@ -123,7 +124,7 @@ class Call:
     def finish(self, last: str, summary: str) -> None:
         self.say("user", last)
         self.summary = summary
-        self.priced_at = time.monotonic() + 4.0
+        self.priced_at = time.monotonic() + PRICED_AFTER_S
         self.completed = True
 
 

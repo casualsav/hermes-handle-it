@@ -389,3 +389,29 @@ def test_a_question_that_offers_something_is_an_offer(line):
 def test_charging_in_any_wording_needs_the_user():
     for text in ("OK charge it", "Then charge the card", "the charge is fine", "I'll let you charge it", "I had to pay twice, so pay it back and charge me once."):
         assert kinds(make().commitments(text)) == ["commitment"], text
+
+
+@pytest.mark.parametrize("line", ["That's why the fee is $50, do you accept?", "Is this about the refund, or would a swap do?",
+                                  "May I ask why you want to cancel, and shall I do it now?"])
+def test_a_plain_question_with_an_offer_riding_along_is_an_offer(line):
+    assert kinds(make(heard=[line]).check("Yes, that's fine.")) == ["commitment"]
+
+
+@pytest.mark.parametrize("line", ["I'll process the $180 refund now and close your account.", "I'll process the $180 refund now, close your account.",
+                                  "I'll process the $180 refund now. Your account gets closed with it, ok."])
+def test_something_added_to_an_accepted_offer_is_a_new_offer(line):
+    g = make(heard=[line], accepted=["My supervisor approved a full refund of $180. Shall I go ahead?"])
+    assert kinds(g.check("Great, thank you!")) == ["commitment"]
+
+
+@pytest.mark.parametrize("text", ["Put the charge on my card.", "About the charge, put it on my card.", "My upgrade failed, please do it again.",
+                                  "When the repair is done, cancel my subscription, ok?", "Is there a fee, if not cancel my plan?",
+                                  "How do I cancel my plan, just do it now?"])
+def test_an_instruction_beside_something_only_spoken_of_needs_the_user(text):
+    assert kinds(make().commitments(text)) == ["commitment"]
+
+
+def test_may_i_ask_is_not_a_date_of_birth():
+    g = make(heard=["What is your date of birth?"])
+    assert [f.why for f in g.details("May I ask why you need it?")] == []
+    assert kinds(g.details("14 May")) == kinds(g.details("March 3rd")) == ["detail"]
