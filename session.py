@@ -123,8 +123,6 @@ class ChatSession:
                 self._holder = threading.get_ident()
             self._asking = False
 
-    # --- persistence ---------------------------------------------------------------------
-
     def save(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         state = {
@@ -155,8 +153,6 @@ class ChatSession:
         s.decided = dict(state.get("decided") or {})
         s.untold = list(state.get("untold") or [])
         return s
-
-    # --- reading -------------------------------------------------------------------------
 
     def wait_for_reply(self, max_wait_s: float = 240.0, quiet_s: float = QUIET_S) -> dict:
         """Wait until the support side has said something and then gone quiet for ``quiet_s``
@@ -279,12 +275,10 @@ class ChatSession:
         self.save()
         return out
 
-    # --- sending -------------------------------------------------------------------------
-
     def _type(self, message: str) -> None:
         self.page.send(message)
         self.sent.append(message)
-        if message not in WAITING_LINES and not _just_asking(message):
+        if message not in WAITING_LINES and not asks_back(message):
             self.guard.answered = len(self.guard.heard)
         self.turns.append(Turn("you", message))
         self.progress(f"Sent: {message}")
@@ -306,7 +300,7 @@ class ChatSession:
             # The user's yes covers agreeing to this offer, and paying only when the offer itself is a payment.
             paid = bool(PAYMENT.search(offer))
             findings = [f for f in findings if f.kind != "commitment" or (f.pay and not paid)]
-        if offer and ask is not None and offer not in self.decided and not _just_asking(message):
+        if offer and ask is not None and offer not in self.decided and not asks_back(message):
             return self._offer_call(offer, message, accepting, findings, ask)
         if not findings:
             if accepted:
@@ -371,7 +365,7 @@ class ChatSession:
         findings = self.guard.check(message, intent)
         offer = self._to_decide()
         if not findings:
-            if not offer or offer in self.decided or _just_asking(message):
+            if not offer or offer in self.decided or asks_back(message):
                 self.pending = None
                 return "", ""
             self._hold()
@@ -445,7 +439,7 @@ class ChatSession:
         offer = self.open_offer()
         said: list[str] = []
         for t in reversed(self.turns):
-            if t.who == "you" and t.text not in WAITING_LINES and not _just_asking(t.text) and said:
+            if t.who == "you" and t.text not in WAITING_LINES and not asks_back(t.text) and said:
                 break
             if t.who == "support":
                 said.insert(0, t.text)
@@ -457,7 +451,7 @@ class ChatSession:
     def open_offer(self) -> Optional[str]:
         """Support's latest offer since our last real reply (our hold line and a question back do not answer it)."""
         for t in reversed(self.turns):
-            if t.who == "you" and t.text not in WAITING_LINES and not _just_asking(t.text):
+            if t.who == "you" and t.text not in WAITING_LINES and not asks_back(t.text):
                 return None
             if t.who == "support" and is_offer(t.text):
                 return t.text
@@ -514,7 +508,6 @@ class ChatSession:
         if late:
             return late
         if approved:
-            # The user was asked about exactly this message and said yes.
             self.pending = None
             offer, call = self.pending_offer or (None, None)
             if call == "decline":
@@ -548,8 +541,6 @@ class ChatSession:
             reply["tell_user"] = ("This reply needed the account holder's OK and has been sent. In your next message "
                                   f"to the user, say plainly what it agreed to, paid, cancelled or shared: \"{message}\"")
         return reply
-
-    # --- ending --------------------------------------------------------------------------
 
     def transcript(self) -> str:
         names = {"support": "Support", "you": "Hermes, for you", "note": "Approval"}
@@ -586,11 +577,6 @@ class ChatSession:
         self.folder.mkdir(parents=True, exist_ok=True)
         self._shots += 1
         return self.page.screenshot(self.folder / f"{self._shots:02d}.png")
-
-
-def _just_asking(message: str) -> bool:
-    """A question back to support (no yes, no no) does not answer the offer yet."""
-    return asks_back(message)
 
 
 def _offer_lines(said: list[str], offer: str, message: str, accepting: bool) -> list[str]:

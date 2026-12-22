@@ -81,8 +81,6 @@ class CallSession:
         self._urlopen = urlopen
         self._cv = threading.Condition()
 
-    # --- the call's instructions ---------------------------------------------------------
-
     def instructions(self) -> str:
         shareable = "\n".join(f"- {k}: {v}" for k, v in self.guard.allowed.items()) or "- (nothing)"
         lines = [
@@ -197,8 +195,6 @@ class CallSession:
         self.turns.append(Turn("note", f"Called {self.phone_number} through bland.ai (call {self.call_id})."))
         self.save()
 
-    # --- the bridge side: a request from the call ---------------------------------------
-
     def check(self, they_said: str, you_would_say: str, ticket: str = "") -> dict:
         """bland.ai's agent asks before it says yes. Holds up to ``hold_s`` for the user's answer.
         A request with the ticket of an undelivered question (from its ``pending`` reply) is that question,
@@ -234,8 +230,6 @@ class CallSession:
             q["delivered"] = True
             self.save()
             return _decision(q["answer"], q["you_would_say"])
-
-    # --- the Hermes side: following the call --------------------------------------------
 
     def follow(self, client: Bland, ask: Optional[Ask], max_wait_s: float = 240.0) -> dict:
         """Follow the call: new transcript lines, questions for the user, the end of the call. With nobody
@@ -373,8 +367,6 @@ class CallSession:
                 self.guard.allowed[f"told {len(self.guard.allowed) + 1}"] = answer
             self.save()
             self._cv.notify_all()
-
-    # --- ending and saving ---------------------------------------------------------------
 
     def finish(self, client: Bland, outcome: str, resolved: bool) -> dict:
         still_on = None  # why hanging up failed, while the call may still be running

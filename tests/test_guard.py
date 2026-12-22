@@ -94,8 +94,6 @@ def test_offer_followed_by_another_bubble_is_still_open():
     assert kinds(g.check("Yes, that works")) == ["commitment"]
 
 
-# --- G1: text in other scripts and widths is folded before it is checked ---------------------
-
 def test_fullwidth_digits_are_a_number():
     found = make().check("my account is １２３４５６７８９０")
     assert kinds(found) == ["detail"] and found[0].text == "１２３４５６７８９０"
@@ -111,8 +109,6 @@ def test_fullwidth_commitment_words_are_read():
     assert kinds(make().check("I'll ｐａｙ the fee.")) == ["commitment"]
 
 
-# --- G2: card numbers with other separators ------------------------------------------------------
-
 def test_card_numbers_with_other_separators_are_never_typed():
     g = make()
     for text in ("4111.1111.1111.1111", "4111  1111 1111 1111", "4111\n1111\n1111\n1111", "4111/1111/1111/1111",
@@ -125,8 +121,6 @@ def test_a_number_that_fails_luhn_stays_an_ordinary_detail():
     assert g.hard_block("4111.1111.1111.1112") == []
     assert kinds(g.check("account 4111.1111.1111.1112")) == ["detail"]
 
-
-# --- G3: grouped short numbers -----------------------------------------------------------------
 
 def test_grouped_short_numbers_are_details():
     for text in ("acct 12 34 56 78", "call 555 01 42", "my code is 12 34 56", "ref 12.34.56"):
@@ -145,8 +139,6 @@ def test_grouped_number_support_said_first_is_fine():
     assert make(heard=["Your case number is 12 34 56 78."]).check("Thanks, case 12 34 56 78 noted.") == []
 
 
-# --- G5: with an offer open, an answer that does not turn it down is agreeing -----------------
-
 def test_any_answer_to_an_open_offer_that_does_not_turn_it_down_is_agreeing():
     g = make(heard=["I can offer a $36 store credit. Would that work?"])
     for text in ("Go for it", "Do it", "Please send it over", "Confirm", "Sí, acepto"):
@@ -156,8 +148,6 @@ def test_any_answer_to_an_open_offer_that_does_not_turn_it_down_is_agreeing():
     assert g.check("Let me check with my partner first.") == []
     assert g.check("Let me think.") == []
 
-
-# --- G6: a consent question is an offer by itself ------------------------------------------------
 
 def test_a_consent_question_is_an_offer():
     from support_chat_plugin.guard import is_offer
@@ -172,8 +162,6 @@ def test_a_consent_question_is_an_offer():
                  "Is there anything else I can help with?"):
         assert not is_offer(text), text
 
-
-# --- G7: paying, cancelling, closing: always the user's call ---------------------------------
 
 def test_cancelling_and_closing_need_the_user():
     for text in ("Please cancel it", "cancel subscription", "close my account", "Confirm the order",
@@ -203,8 +191,6 @@ def test_pay_findings_are_marked():
     g = make(heard=["I can offer a $36 store credit."])
     assert [f.pay for f in g.check("Yes, that works")] == [False]
 
-
-# --- how support really words an offer -----------------------------------------------------------
 
 OFFERS = """We'll refund you $20 as a goodwill gesture.
 We’d be happy to refund $36 to your card.
@@ -271,8 +257,6 @@ def test_taking_an_offer_with_a_no_or_a_question_beside_it_is_still_taking_it():
                  "Perfect! Where do I send it back?", "I can't argue with that, please do it."):
         assert kinds(g.check(text)) == ["commitment"], text
 
-
-# --- details support asks for in other words -------------------------------------------------------
 
 @pytest.mark.parametrize("asked, reply", [
     ("What’s your address?", "Springfield, near the park"),
@@ -345,8 +329,6 @@ def test_may_i_ask_is_not_a_date_of_birth():
     assert kinds(g.details("14 May")) == kinds(g.details("March 3rd")) == ["detail"]
 
 
-# --- what 0.3.1 let through and 0.3.0 did not: no exception for a charge, a question or a reason ----
-
 @pytest.mark.parametrize("text", [
     "OK charge it", "the charge is fine", "Then charge the card", "Put the charge on my card.", "I'll let you charge it",
     "When the repair is done, cancel my subscription, ok?", "How do I cancel my plan, just do it now?",
@@ -361,8 +343,6 @@ def test_a_payment_or_cancellation_beside_other_words_needs_the_user(text):
 def test_an_unlisted_detail_in_any_answer_to_a_request_needs_the_user(asked, reply):
     assert kinds(make(heard=[asked]).check(reply)) == ["detail"]
 
-
-# --- "I'll need a moment" asks for no detail, and only a courtesy gets past it ---------------------
 
 MOMENTS = ["I'll need a moment to look into this.", "Dana: Thanks! I'll need a few minutes to check.", "I’ll need another minute, one moment please."]
 

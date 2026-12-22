@@ -273,8 +273,6 @@ def test_a_block_that_is_not_a_timeout_does_not_end_the_chat(tmp_path):
     assert s.pending is None and not s.closed and page.sent == [HOLD]
 
 
-# --- G4: a question back keeps the offer open ------------------------------------------------
-
 def test_an_offer_stays_open_across_a_question_back(tmp_path):
     s, page, clock = session(tmp_path, {"expiry": (3.0, "It expires in 30 days.")})
     s.wait_for_reply()
@@ -288,8 +286,6 @@ def test_an_offer_stays_open_across_a_question_back(tmp_path):
     out = s.send("Yes, go ahead", ask=lambda q, c: asked.append(q) or DECLINE_OFFER)
     assert asked and "$36 credit" in asked[0] and "Yes, go ahead" not in page.sent
 
-
-# --- G8: accepting an offer covers that offer only, once ------------------------------------------
 
 def test_an_accepted_offer_does_not_cover_paying_for_something_else(tmp_path):
     s, page, clock = session(tmp_path, {"take the credit": (3.0, "Done, the credit is on your account.")})
@@ -326,8 +322,6 @@ def test_an_accepted_paid_offer_lets_its_own_payment_through(tmp_path):
     assert out["sent"] == "Yes, please upgrade me."
 
 
-# --- S1: a pending approval does not survive a restart ----------------------------------------
-
 def test_a_pending_approval_is_not_restored(tmp_path):
     s, page = _offer_on_the_gate(tmp_path)
     assert "pending" not in json.loads((tmp_path / "chat" / "session.json").read_text())
@@ -336,8 +330,6 @@ def test_a_pending_approval_is_not_restored(tmp_path):
     out = back.send("Yes, I'll take the $36 partial refund.", intent="agree", ask=None)
     assert out["status"] == "needs_user" and "Yes, I'll take the $36 partial refund." not in page.sent
 
-
-# --- S2: failures to type the hold or follow-up line are said, not swallowed --------------------
 
 class FailingPage(FakePage):
     def __init__(self, *a, fail=(), **kw):
@@ -385,8 +377,6 @@ def test_a_follow_up_that_cannot_be_typed_is_not_claimed(tmp_path):
     assert s.closed and "could not be told" in text and "Support was told" not in text
 
 
-# --- S3: only a timed-out approval counts as nobody answering ------------------------------------
-
 def test_a_hook_timeout_is_a_block_not_a_missing_answer(tmp_path):
     s, page = _offer_on_the_gate(tmp_path)
     outcome = s.approval_refused("Yes, I'll take the $36 partial refund.",
@@ -398,8 +388,6 @@ def test_a_user_denial_is_declined(tmp_path):
     s, page = _offer_on_the_gate(tmp_path)
     assert s.approval_refused("Yes, I'll take the $36 partial refund.", "BLOCKED: User denied this action.") == "declined"
 
-
-# --- R2: an agent leaving is a hint, not the end -----------------------------------------------
 
 def test_an_agent_leaving_is_reported_with_a_hint(tmp_path):
     s, page, clock = session(tmp_path, {})
@@ -434,8 +422,6 @@ def test_a_counter_offer_put_as_a_question_is_still_the_users_call(tmp_path):
                  ask=lambda q, c: asked.append(q) or DECLINE_OFFER)
     assert len(asked) == 1 and "partial refund" in asked[0] and out["user_declined_offer"] is True
 
-
-# --- a turn-down of an open offer is the user's call on Hermes's card too --------------------------
 
 TURN_DOWN = "No thanks, I'd like a full refund."
 
@@ -480,8 +466,6 @@ def test_a_denied_turn_down_sends_nothing_and_leaves_the_offer_open(tmp_path):
     assert "turn-down was not sent" in s.turns[-1].text
     assert s.before_approval(TURN_DOWN, "decline")[0] == "turn_down"
 
-
-# --- while the user decides --------------------------------------------------------------------
 
 YES_36 = "Yes, I'll take the $36 partial refund."
 
@@ -563,8 +547,6 @@ def test_the_card_shows_the_open_offer_and_what_support_said_after_it(tmp_path):
     _, question = s.before_approval(YES_36, "agree")
     assert "20% partial refund ($36)" in question and "Take your time." in question
 
-
-# --- nobody at the page: the chat is kept open ----------------------------------------------------
 
 def _attend(s, times=8, step=5.0):
     for _ in range(times):

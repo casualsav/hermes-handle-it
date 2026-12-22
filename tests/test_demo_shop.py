@@ -63,7 +63,7 @@ def test_refund_on_the_demo_shop(shop, page, tmp_path, hermes):
         out = json.loads(handlers.start({"url": shop + page, "task": "Full refund for order 1234, the jacket zipper broke",
                                          "shareable": {"order number": "1234", "name": "Sam Rivera"}},
                                         parent_agent=agent))
-    except Exception as exc:  # no browser on this machine
+    except Exception as exc:
         pytest.skip(f"browser unavailable: {exc}")
     if "error" in out:
         pytest.skip(out["error"])
@@ -160,8 +160,6 @@ def test_a_sign_in_made_in_hermess_browser_carries_into_the_chat(shop, tmp_path,
     assert "northwind-demo" not in raw
     handlers.end({"session_id": out["session_id"], "outcome": "test", "resolved": False}, parent_agent=Agent())
 
-
-# The browser on its own, against widget shapes real sites use.
 
 ENTER_DOES_NOT_SEND = '<!doctype html><title>Chat</title><textarea aria-label="Type your message"></textarea>'
 
