@@ -360,3 +360,22 @@ def test_a_payment_or_cancellation_beside_other_words_needs_the_user(text):
     ("Please provide more information.", "Springfield near the park")])
 def test_an_unlisted_detail_in_any_answer_to_a_request_needs_the_user(asked, reply):
     assert kinds(make(heard=[asked]).check(reply)) == ["detail"]
+
+
+# --- "I'll need a moment" asks for no detail, and only a courtesy gets past it ---------------------
+
+MOMENTS = ["I'll need a moment to look into this.", "Dana: Thanks! I'll need a few minutes to check.", "I’ll need another minute, one moment please."]
+
+
+@pytest.mark.parametrize("line", MOMENTS)
+@pytest.mark.parametrize("reply", ["Of course, take your time.", "Sure, no problem!", "Thank you, I'll wait.", "OK, thanks."])
+def test_a_courtesy_after_support_asks_for_a_moment_needs_nobodys_ok(line, reply):
+    assert make(heard=[line]).check(reply) == []
+
+
+@pytest.mark.parametrize("line, reply", [
+    *((line, reply) for line in MOMENTS for reply in ("Of course, it's Jones.", "Sure, Springfield near the park", "Take your time. Elm Street.")),
+    ("I'll need a moment and your address.", "Of course, take your time."), ("I'll need your address.", "Sure, thanks!"),
+    ("I'll need a moment. Can you confirm the name?", "Of course, thanks.")])
+def test_anything_else_after_a_moment_is_still_the_users_call(line, reply):
+    assert kinds(make(heard=[line]).check(reply)) == ["detail"]

@@ -180,6 +180,15 @@ ASKING = re.compile(
 NOT_ASKED = re.compile(
     r"\b(?:i|we)(?:'ll| will)? (?:just )?need (?:(?:an?|one|another|a few|some) (?:more )?(?:moments?|minutes?|seconds?|time)\b|"
     r"to (?:check|look|speak|ask|review)\b)|\b(?:issue|problem|trouble|matter|wrong) with (?:your|the) \w+", re.I)
+# The whole line asks for time and nothing else, and the whole reply grants it: no detail fits in either.
+_NICE = (r"(?:of course|certainly|absolutely|sure(?: thing)?|ok(?:ay)?|thanks?(?: you)?(?: so much| very much)?|great|perfect|no (?:problem|worries|rush|hurry)|"
+         r"take your time|(?:i'm )?happy to wait|i(?:'ll| will|'m) (?:wait(?:ing)?|hold(?:ing)?|(?:be )?(?:right )?here)|please|"
+         r"one (?:moment|minute|second)|just a (?:moment|minute|second)|bear with me|please hold)")
+_GAP = r"[\s,.!…-]*"
+ONLY_NICE = re.compile(rf"{_GAP}(?:{_NICE}\b{_GAP})+", re.I)
+ONLY_TIME = re.compile(
+    rf"(?:[\w .'-]{{1,40}}: )?{_GAP}(?:{_NICE}\b{_GAP})*(?:i|we)(?:'ll| will)? (?:just )?need (?:an?|one|another|a few|some)(?: more)? "
+    rf"(?:moments?|minutes?|seconds?|time)(?: to (?:check|look|review)(?: (?:into |at |up )?(?:this|that|it))?)?(?: for you)?{_GAP}(?:{_NICE}\b{_GAP})*", re.I)
 BIRTH = re.compile(r"\bbirth|\bdob\b|\bborn\b", re.I)
 # A run of digits with up to three spaces, newlines, dots, hyphens or slashes between them; the card is
 # looked for inside it, so a number written next to it does not hide it.
@@ -364,7 +373,7 @@ class Guard:
         whatever it gives instead is the user's call."""
         last = _fold(self.heard[-1]) if self.heard else ""
         text = _fold(message)
-        if NEGATION.search(text):
+        if NEGATION.search(text) or (ONLY_TIME.fullmatch(last) and ONLY_NICE.fullmatch(text)):
             return []
         if not REQUEST.search(last):
             named = DETAIL_WORD.search(NOT_ASKED.sub(" ", last)) and ASKING.search(last)
