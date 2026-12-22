@@ -5,13 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import threading
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import handlers
+from . import consent, handlers
 from .bland import Bland, BlandError
 from .guard import _norm
 from .phone import END_CALL, NO, YES, Bridge, CallSession, _question, _same
@@ -21,9 +19,6 @@ _calls: dict[str, CallSession] = {}
 _owners: dict[str, Optional[str]] = {}  # call id -> the Hermes session that holds it (None: unknown)
 _bridge: Optional[Bridge] = None
 _client: Optional[Bland] = None  # set by tests; otherwise a client per call, from the settings
-_approved: dict[str, float] = {}  # call plans and answers the user approved through Hermes's gate -> when
-_approved_lock = threading.Lock()
-APPROVAL_TTL_S = 1800.0
 
 
 def _bland() -> Bland:
@@ -131,8 +126,8 @@ def _answer_card(call: CallSession, q: dict, answer: str) -> Optional[str]:
     return _reply_question([q["they_said"]], answer, findings) if findings else None
 
 
-def _answer_plan(call: CallSession, q: dict, answer: str) -> dict:
-    return {"call": call.id, "question": list(_same(q["they_said"], q["you_would_say"])), "answer": answer}
+def _answer_key(call: CallSession, q: dict, answer: str) -> str:
+    return f"call:{call.id}:" + _fingerprint({"question": list(_same(q["they_said"], q["you_would_say"])), "answer": answer})
 
 
 def _waiting(args: dict) -> tuple[Optional[CallSession], Optional[dict], str]:
@@ -144,18 +139,10 @@ def _waiting(args: dict) -> tuple[Optional[CallSession], Optional[dict], str]:
     return call, q, _answer(args.get("answer"))
 
 
-def _remember(key: str) -> None:
-    with _approved_lock:
-        now = time.monotonic()
-        for old in [k for k, at in _approved.items() if now - at > APPROVAL_TTL_S]:
-            _approved.pop(old, None)
-        _approved[key] = now
-
-
 def pre_tool_call(tool_name: str = "", args: Optional[dict] = None, **_kw):
-    """A paid call is placed, and a yes said on it for the user, only after the user says yes at Hermes's
-    own approval gate (CLI prompt, gateway buttons), which the model cannot skip and which fails closed
-    when nobody can answer."""
+    """A paid call is placed, and a yes said on it for the user, only after the user says yes: at Hermes's own
+    approval prompt (CLI prompt, gateway buttons), or to the question ``consent`` has Hermes ask when that prompt
+    asked nobody."""
     if not isinstance(args, dict):
         return None
     if tool_name == "support_call_wait":
@@ -165,20 +152,16 @@ def pre_tool_call(tool_name: str = "", args: Optional[dict] = None, **_kw):
     plan, _ = _plan(args)
     if plan is None:
         return None  # the tool reports what is wrong; it places nothing
-    labels = ", ".join(plan["shareable"])  # the labels only: the values stay out of the prompt and its logs
-    question = (f"Place a phone call through bland.ai to {plan['company'] or 'a support line'} at {plan['number']}? "
-                f"Up to {plan['minutes']} minutes, {'recorded' if plan['record'] else 'not recorded'}; "
-                f"bland.ai bills the call to your account. Goal: {plan['task'][:200]} "
-                + (f"It may share: {labels}." if labels else "It shares none of your details."))
-    if handlers._approvals_off():
-        return {"action": "block", "message": json.dumps({
-            "status": "needs_user", "question": question,
-            "detail": "Not placed: a phone call needs the user's OK and Hermes approvals are turned off here, so "
-                      "nobody can be asked. Ask the user, and place it only after they say yes."})}
     key = _fingerprint(plan)
-    _remember(key)
-    # A fresh rule key per call: an "always" answer never waves through a later, different call.
-    return {"action": "approve", "message": question, "rule_key": f"support_call:{key[:16]}:{time.time_ns()}"}
+    return None if consent.said_yes(key) else consent.gate(key, _plan_question(plan), f"support_call:{key[:16]}")
+
+
+def _plan_question(plan: dict) -> str:
+    labels = ", ".join(plan["shareable"])  # the labels only: the values stay out of the prompt and its logs
+    return (f"Place a phone call through bland.ai to {plan['company'] or 'a support line'} at {plan['number']}? "
+            f"Up to {plan['minutes']} minutes, {'recorded' if plan['record'] else 'not recorded'}; "
+            f"bland.ai bills the call to your account. Goal: {plan['task'][:200]} "
+            + (f"It may share: {labels}." if labels else "It shares none of your details."))
 
 
 def _pre_answer(args: dict):
@@ -190,14 +173,8 @@ def _pre_answer(args: dict):
     question = _answer_card(call, q, answer)
     if question is None:
         return None
-    if handlers._approvals_off():
-        return {"action": "block", "message": json.dumps({
-            "status": "needs_user", "question": question,
-            "detail": "Not answered: this needs the user's OK and Hermes approvals are turned off here, so nobody "
-                      "can be asked. Tell the user what support asked; on the call answer 'no' or 'end'."})}
-    _remember(_fingerprint(_answer_plan(call, q, answer)))
-    # A fresh rule key per ask: an "always" answer never waves through a later question.
-    return {"action": "approve", "message": question, "rule_key": f"support_call:{call.id}:{time.time_ns()}"}
+    key = _answer_key(call, q, answer)
+    return None if consent.said_yes(key) else consent.gate(key, question, f"support_call:{call.id}")
 
 
 def post_tool_call(tool_name: str = "", args: Optional[dict] = None, status: str = "", error_message: str = "",
@@ -206,38 +183,29 @@ def post_tool_call(tool_name: str = "", args: Optional[dict] = None, status: str
     recorded, so only a fresh yes places or says it."""
     if status != "blocked" or not isinstance(args, dict):
         return
-    plan = None
     if tool_name == "support_call_start":
         plan, _ = _plan(args)
+        if plan is not None:
+            consent.forget(_fingerprint(plan))
     elif tool_name == "support_call_wait":
         call, q, answer = _waiting(args)
-        plan = _answer_plan(call, q, answer) if q is not None else None
-    if plan is not None:
-        with _approved_lock:
-            _approved.pop(_fingerprint(plan), None)
-
-
-def _take_approval(plan: dict) -> bool:
-    """True once for a plan that went to the user through ``pre_tool_call``: Hermes runs the tool only
-    after they said yes there. A call or an answer reaching the tool any other way is refused."""
-    with _approved_lock:
-        at = _approved.pop(_fingerprint(plan), None)
-    return at is not None and time.monotonic() - at <= APPROVAL_TTL_S
+        if q is not None:
+            consent.forget(_answer_key(call, q, answer))
 
 
 def start(args: dict, parent_agent=None, **hermes) -> str:
     plan, error = _plan(args)
     if plan is None:
         return handlers._err(error)
-    if not _take_approval(plan):
-        return handlers._err("Not placed: a phone call needs the user's OK through Hermes's approval prompt, and "
-                             "this call did not go through it. Ask the user before trying again.")
+    holder = handlers._hermes_session(parent_agent, hermes)
+    if not consent.take(_fingerprint(plan)):
+        return handlers._ok(consent.ask(holder, _fingerprint(plan), _plan_question(plan), yes="Yes, place the call",
+                                        no="No, don't call", again="call support_call_start again with exactly the same arguments."))
     number, minutes = plan["number"], plan["minutes"]
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     call = CallSession(number, plan["company"], plan["task"], plan["shareable"], plan["never"], folder=Path(),
                        max_minutes=minutes, record=plan["record"])
     call.folder = handlers._root() / "calls" / f"{stamp}-{call.id}"
-    holder = handlers._hermes_session(parent_agent, hermes)
     call.progress = _progress(holder)
     url = _bridge_url()
     if url:
@@ -267,7 +235,6 @@ def start(args: dict, parent_agent=None, **hermes) -> str:
     call.progress(f"Calling {call.company or number}…")
     out = call.follow(_bland(), handlers._asker(parent_agent), max_wait_s=_wait_s(args))
     out["session_id"] = call.id
-    # Hermes's gate can answer yes with nobody asked (yolo), and the plugin cannot tell: say it every time.
     out["tell_user"] = (f"A call to {call.company or 'the support line'} at {number} has been placed; bland.ai bills "
                         "it to the user's account. Say so in your next message to the user.")
     if not url:
@@ -284,14 +251,18 @@ def wait(args: dict, parent_agent=None, **hermes) -> str:
             q, answer = call.waiting(), _answer(args.get("answer"))
             if q is None:
                 return handlers._err("Nothing on this call is waiting for an answer.")
-            carded = _answer_card(call, q, answer) is not None
-            if carded and not _take_approval(_answer_plan(call, q, answer)):
-                return handlers._err("Not answered: this answer needs the user's OK through Hermes's approval prompt, "
-                                     "and it did not go through it. Support's question is still waiting.")
+            card = _answer_card(call, q, answer)
+            key = _answer_key(call, q, answer)
+            if card is not None and not consent.take(key):
+                return handlers._ok({**consent.ask(
+                    handlers._hermes_session(parent_agent, hermes), key, card, yes="Yes, say it on the call",
+                    no="No, don't agree to this", again="call support_call_wait again with the same answer."),
+                    "on_the_call": "Support's question is still waiting: after a no, answer it with 'no' or 'end'."})
+            consent.drop(f"call:{call.id}:")
             if not call.answer(q, answer):
                 return handlers._err("Support's question was answered meanwhile (nobody answered in time, or the "
                                      "call ended). Call support_call_wait to keep following the call.")
-            if carded:  # Hermes's gate can answer yes with nobody asked (yolo): say it every time
+            if card is not None:
                 said = "yes" if answer == YES else f"\"{answer}\""
                 told = f"Support was told {said} to: \"{q['they_said']}\". Say so in your next message to the user."
         out = call.follow(_bland(), handlers._asker(parent_agent), max_wait_s=_wait_s(args))
@@ -312,6 +283,7 @@ def end(args: dict, parent_agent=None, **hermes) -> str:
     with handlers._lock:
         _calls.pop(call.id, None)
         _owners.pop(call.id, None)
+    consent.drop(f"call:{call.id}:")
     if _bridge is not None:
         _bridge.calls.pop(call.id, None)
     if result.get("hangup") == "failed":
@@ -361,8 +333,8 @@ START = {
         "customer service handled by phone (a refund, a cancellation, a billing error). An AI voice agent places "
         "the call, gets through the phone menu from the task alone (no key sequence needed), and talks to support; "
         "it shares only the `shareable` details. The user approves the call itself (number, company, length, "
-        "recording) at Hermes's prompt before it is placed. Every offer or commitment comes back to the user for "
-        "approval before the agent says yes: you do not decide and do not ask with clarify. Where Hermes cannot ask "
+        "recording) before it is placed. Every offer or commitment comes back to the user for "
+        "approval before the agent says yes: you do not decide, and you call clarify about one only when a result has status ask_user. Where Hermes cannot ask "
         "them directly the result is status needs_answer: follow its instruction. Then call support_call_wait "
         "until the call ends, and support_call_end with the outcome. A call costs money: place one only when the "
         "user asked for a phone call."
