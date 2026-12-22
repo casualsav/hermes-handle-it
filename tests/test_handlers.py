@@ -218,7 +218,7 @@ def test_with_approvals_off_the_users_yes_to_the_plugins_own_question_sends_the_
     assert hermes.call("support_chat_send", accept)["status"] == "ask_user"  # one yes, one reply
 
 
-@pytest.mark.parametrize("answer", ["No, don't agree to this", "Ask for $50 instead", "yes but only for $50", None])
+@pytest.mark.parametrize("answer", ["No, don't agree to this", "Ask for $50 instead", "yes but only for $50", "ok?", None])
 def test_with_approvals_off_anything_but_a_yes_sends_nothing(browser, answer):
     sid, page, accept = _open_offer(browser)
     hermes = Hermes(user=lambda choices: answer)
@@ -252,6 +252,31 @@ def test_a_yes_given_with_approvals_off_is_not_sent_when_support_changed_the_off
     hermes.call("clarify", MODELS_OWN)
     assert hermes.call("support_chat_send", accept)["status"] == "support_spoke"
     assert ACCEPT["message"] not in page.sent
+
+
+def test_one_yes_is_taken_once_by_calls_running_together(monkeypatch):
+    rule = consent.gate("call", "Place it?", "r")["rule_key"]
+    consent.post_approval_response(pattern_key="plugin_rule:" + rule, choice="once")
+    taken, now = [], consent.time.monotonic
+
+    def another_call_first():  # a second call, running once the first has read the yes and let go of the lock
+        monkeypatch.setattr(consent, "time", types.SimpleNamespace(monotonic=now))
+        taken.append(consent.take("call"))
+        return now()
+
+    monkeypatch.setattr(consent, "time", types.SimpleNamespace(monotonic=another_call_first))
+    taken.append(consent.take("call"))
+    assert sorted(taken) == [False, True]
+
+
+def test_an_unanswered_question_does_not_hold_up_the_chat(browser):
+    sid, page, accept = _open_offer(browser)
+    hermes = Hermes(user=lambda choices: None)
+    hermes.call("support_chat_send", accept)
+    hermes.call("clarify", MODELS_OWN)
+    assert json.loads(handlers.wait({"session_id": sid, "max_wait_s": 5}, session_id="hermes-1"))["status"] == "replied"
+    other = {"session_id": sid, "message": "Could you check the order once more?", "max_wait_s": 5}
+    assert hermes.call("support_chat_send", other)["sent"] == other["message"]
 
 
 def test_with_approvals_on_the_prompt_asks_once_and_its_yes_sends(browser):

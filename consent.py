@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 
 TTL_S = 1800.0  # a yes nobody used by then has to be given again
 GATE_YES = ("once", "session", "always")
-TYPED_YES = re.compile(r"\W*(?:yes|y|yep|yeah|ok|okay|accept|approve|go ahead|send it)(?:,? please)?\W*", re.I)
+TYPED_YES = re.compile(r"\W*(?:yes|y|yep|yeah|ok|okay|accept|approve|go ahead|send it)(?:,? please)?[\s.!]*", re.I)
 
 Answered = Callable[[Optional[str]], None]  # called with "no", or None when the user gave neither a yes nor a no
 
@@ -77,9 +77,10 @@ def said_yes(key: str) -> bool:
 
 def take(key: str) -> bool:
     """True once for what the user said yes to."""
-    yes = said_yes(key)
-    forget(key)
-    return yes
+    with _lock:  # read and removed in one step: two calls at once must not both have it
+        at = _yes.get(key)
+        _forget(key)
+    return at is not None and time.monotonic() - at <= TTL_S
 
 
 def forget(key: str) -> None:
