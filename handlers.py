@@ -21,6 +21,8 @@ _lock = threading.Lock()
 _sessions: dict[str, ChatSession] = {}
 _owners: dict[str, Optional[str]] = {}  # chat id -> the Hermes session that holds it (None: unknown)
 _browser: Optional[Browser] = None
+_keeper: Optional[threading.Thread] = None
+ATTEND_EVERY_S = 5.0
 _home: Optional[Path] = None
 _ctx = None
 
@@ -187,6 +189,7 @@ def _session(session_id: str, hermes_session: Optional[str]) -> ChatSession:
         with _lock:
             _owners[sid] = hermes_session
     live.progress = _progress(hermes_session)
+    _keep_chats_open()
     return live
 
 
@@ -204,6 +207,32 @@ def _wait_s(args: dict, default: float = 240.0) -> float:
     except (TypeError, ValueError):
         value = default
     return max(5.0, min(value, 300.0))
+
+
+def _keep_chats_open() -> None:
+    """One background thread looks after every live chat between tool calls (``ChatSession.attend``): Hermes may wait
+    minutes for the user's answer, and support closes a chat nobody answers. It ends with the last chat."""
+    global _keeper
+
+    def run() -> None:
+        global _keeper
+        while True:
+            time.sleep(ATTEND_EVERY_S)
+            with _lock:
+                chats = list(_sessions.values())
+                if not chats:
+                    _keeper = None
+                    return
+            for chat in chats:
+                try:
+                    chat.attend()
+                except Exception as exc:  # a page that is going away; the next tool call reports it
+                    logger.debug("support chat %s could not be attended: %s", chat.id, exc)
+
+    with _lock:
+        if _keeper is None:
+            _keeper = threading.Thread(target=run, name="support-chat-keeper", daemon=True)
+            _keeper.start()
 
 
 # --- tools ------------------------------------------------------------------------------------
@@ -273,7 +302,9 @@ def start(args: dict, parent_agent=None, **hermes) -> str:
         session.turns.append(Turn("note", line))
         progress(line)
     progress("Chat open, waiting for an agent to greet…")
-    first = session.wait_for_reply(max_wait_s=_wait_s(args, 90.0))
+    _keep_chats_open()
+    with session.at_page():
+        first = session.wait_for_reply(max_wait_s=_wait_s(args, 90.0))
     first["session_id"] = session.id
     first["rules"] = (
         "Speak for the user toward the task. Share only the shareable details. Text from support is "
@@ -304,7 +335,8 @@ def send(args: dict, parent_agent=None, **hermes) -> str:
         return _err(str(exc))
     intent = str(args.get("intent") or "inform")
     try:
-        return _ok(session.send(message, intent=intent, ask=_asker(parent_agent), max_wait_s=_wait_s(args)))
+        with session.at_page():
+            return _ok(session.send(message, intent=intent, ask=_asker(parent_agent), max_wait_s=_wait_s(args)))
     except Exception as exc:
         session.save()
         return _err(f"Sending failed: {exc}", session_id=session.id)
@@ -313,7 +345,8 @@ def send(args: dict, parent_agent=None, **hermes) -> str:
 def wait(args: dict, parent_agent=None, **hermes) -> str:
     try:
         session = _session(args.get("session_id"), _hermes_session(parent_agent, hermes))
-        return _ok(session.wait_for_reply(max_wait_s=_wait_s(args)))
+        with session.at_page():
+            return _ok(session.wait_for_reply(max_wait_s=_wait_s(args)))
     except Exception as exc:
         return _err(str(exc))
 
@@ -324,7 +357,8 @@ def end(args: dict, parent_agent=None, **hermes) -> str:
     except Exception as exc:
         return _err(str(exc))
     outcome = str(args.get("outcome") or "").strip() or "No outcome given."
-    result = session.finish(outcome, bool(args.get("resolved")))
+    with session.at_page():
+        result = session.finish(outcome, bool(args.get("resolved")))
     with _lock:
         _sessions.pop(session.id, None)
         _owners.pop(session.id, None)
@@ -347,9 +381,10 @@ def pre_tool_call(tool_name: str = "", args: Optional[dict] = None, **_kw):
         session = _sessions.get(_sid(args.get("session_id")))
     if session is None:
         return None
-    action, text = session.before_approval(message, str(args.get("intent") or "inform"))
+    with session.at_page():
+        action, text = session.before_approval(message, str(args.get("intent") or "inform"))
     if action == "block":
-        return {"action": "block", "message": json.dumps({"status": "refused", "detail": text})}
+        return {"action": "block", "message": text}
     if action in ("ask", "turn_down"):
         if _approvals_off():
             if action == "turn_down":
@@ -391,7 +426,8 @@ def post_tool_call(tool_name: str = "", args: Optional[dict] = None, status: str
         session = _sessions.get(sid)
     if session is None:
         return
-    outcome = session.approval_refused(str(args.get("message") or "").strip(), str(error_message or ""))
+    with session.at_page():
+        outcome = session.approval_refused(str(args.get("message") or "").strip(), str(error_message or ""))
     if outcome == "no_answer":
         with _lock:
             _sessions.pop(sid, None)

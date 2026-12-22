@@ -128,7 +128,7 @@ def _answer_card(call: CallSession, q: dict, answer: str) -> Optional[str]:
     if answer in (NO, END_CALL):
         return None
     findings = call.guard.check(answer)
-    return _reply_question(q["they_said"], answer, findings) if findings else None
+    return _reply_question([q["they_said"]], answer, findings) if findings else None
 
 
 def _answer_plan(call: CallSession, q: dict, answer: str) -> dict:

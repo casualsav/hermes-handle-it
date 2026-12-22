@@ -26,6 +26,12 @@ ENDED = re.compile(
     re.I,
 )
 ENDED_MAX = 80
+# Support, or the widget, checking that somebody is there before it closes the chat.
+IF_THERE = re.compile(
+    r"\bstill (?:there|with (?:me|us)|connected|available|online)\b|\b(?:have ?n[o']t|not) heard (?:back )?from you\b|"
+    r"\b(?:chat|conversation|session)\b[^.?!]{0,40}\b(?:will|may|is (?:about|going) to|about to)\b[^.?!]{0,20}"
+    r"\b(?:close|end|disconnect|expire|time ?out|timed out|closed|ended|disconnected)\b|\b(?:due to|because of) inactivity\b|"
+    r"\bare you there\b", re.I)
 LEFT = re.compile(r"\bleft the (?:chat|conversation)\b", re.I)
 JOINED = re.compile(r"\bjoined the (?:chat|conversation)\b", re.I)
 SYSTEM = re.compile(r"\b(joined|left) the (chat|conversation)\b", re.I)
@@ -108,6 +114,10 @@ def typing_now(lines: list[str]) -> bool:
 
 def ended(lines: list[str]) -> bool:
     return any(len(ln) <= ENDED_MAX and ENDED.search(ln) for ln in lines)
+
+
+def asks_if_there(lines: list[str]) -> bool:
+    return any(IF_THERE.search(_plain(ln)) for ln in lines)
 
 
 def agent_left(lines: list[str]) -> bool:
