@@ -31,6 +31,7 @@ class _Question:
     no: str
     yes: str
     answered: Optional[Answered]
+    typed_yes: bool
 
     def as_args(self) -> dict:
         # The refusal first: Hermes marks the first choice "(Recommended)", and that must never be the yes.
@@ -107,16 +108,11 @@ def pre_llm_call(session_id: Optional[str] = None, **_kw) -> None:
         _open.pop(session_id or "", None)
 
 
-def asked(key: str) -> bool:
-    """The model was told to put this to the user, and no answer has come."""
-    with _lock:
-        return any(q.key == key for q in _open.values())
-
-
 def ask(hermes_session: Optional[str], key: str, question: str, *, yes: str, no: str, again: str,
-        answered: Optional[Answered] = None) -> dict:
-    """The tool result that has the model open Hermes's question to the user. ``again``: the call to repeat after it."""
-    q = _Question(key, question, no, yes, answered)
+        answered: Optional[Answered] = None, typed_yes: bool = True) -> dict:
+    """The tool result that has the model open Hermes's question to the user. ``again``: the call to repeat after it.
+    ``typed_yes``: a yes in the user's own words counts too; not where it could mean yes to the offer being turned down."""
+    q = _Question(key, question, no, yes, answered, typed_yes)
     with _lock:
         _forget(key)
         _open[hermes_session or ""] = q
@@ -153,7 +149,7 @@ def post_tool_call(tool_name: str = "", args: Optional[dict] = None, result: Any
         return  # clarify could not ask; the question stays open
     if [shown] != q.as_args()["questions"] or not isinstance(answer, str) or not answer.strip():
         return
-    said_so = answer == q.yes or TYPED_YES.fullmatch(answer) is not None
+    said_so = answer == q.yes or (q.typed_yes and TYPED_YES.fullmatch(answer) is not None)
     with _lock:
         _forget(q.key)
         if said_so:

@@ -261,11 +261,18 @@ def test_with_approvals_on_the_prompt_asks_once_and_its_yes_sends(browser):
     assert len(hermes.asked) == 1 and page.sent[-1] == ACCEPT["message"]
 
 
-def test_a_turn_down_is_put_to_the_user_too_and_goes_out_when_nobody_answers(browser):
+@pytest.mark.parametrize("answer", [None, "accept", "Yes", "Don't send it"])
+def test_a_turn_down_goes_out_only_when_the_user_picks_it(browser, answer):
     sid, page, _ = _open_offer(browser)
     turn_down = {"session_id": sid, **TURN_DOWN}
-    hermes = Hermes(user=lambda choices: None)
+    hermes = Hermes(user=lambda choices: answer)
+    for _ in range(2):  # sent again with nobody asked in between
+        assert hermes.call("support_chat_send", turn_down)["status"] == "ask_user"
+    hermes.call("clarify", MODELS_OWN)
     assert hermes.call("support_chat_send", turn_down)["status"] == "ask_user"
+    assert TURN_DOWN["message"] not in page.sent
+
+    hermes.user = lambda choices: choices[1]
     hermes.call("clarify", MODELS_OWN)
     assert hermes.call("support_chat_send", turn_down)["user_declined_offer"] is True
     assert page.sent[-1] == TURN_DOWN["message"]

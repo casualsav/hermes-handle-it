@@ -363,7 +363,7 @@ def send(args: dict, parent_agent=None, **hermes) -> str:
         if session.pending != message:
             consent.drop(_consent_key(session, ""))
         with session.at_page():
-            if session.pending == message and not (_turn_down_unanswered(session, key) or consent.take(key)):
+            if session.pending == message and not consent.take(key):
                 return _ok(_ask_user(session, message, holder))
             consent.drop(_consent_key(session, ""))
             out = session.send(message, intent=intent, ask=_asker(parent_agent), max_wait_s=_wait_s(args))
@@ -419,7 +419,7 @@ def pre_tool_call(tool_name: str = "", args: Optional[dict] = None, **_kw):
     if session is None:
         return None
     key = _consent_key(session, message)
-    if session.pending == message and (consent.said_yes(key) or _turn_down_unanswered(session, key)):
+    if session.pending == message and consent.said_yes(key):
         return None  # already put to them; ``send`` still stops it when support said something new since
     with session.at_page():
         action, text = session.before_approval(message, str(args.get("intent") or "inform"))
@@ -428,11 +428,6 @@ def pre_tool_call(tool_name: str = "", args: Optional[dict] = None, **_kw):
     if action in ("ask", "turn_down"):
         return consent.gate(key, text, f"support_chat:{session.id}")
     return None
-
-
-def _turn_down_unanswered(session: ChatSession, key: str) -> bool:
-    """A turn-down the user was asked about and did not answer: it never needed anyone's OK, so it may go."""
-    return bool(session.pending_offer) and session.pending_offer[1] == "decline" and consent.asked(key)
 
 
 def _ask_user(session: ChatSession, message: str, hermes_session: Optional[str]) -> dict:
@@ -446,7 +441,8 @@ def _ask_user(session: ChatSession, message: str, hermes_session: Optional[str])
         hermes_session, _consent_key(session, message), session.pending_question,
         yes="Turn the offer down: send this reply" if turn_down else "Yes, send it",
         no="Don't send it" if turn_down else "No, don't agree to this",
-        again="call support_chat_send again with exactly this message.", answered=not_yes), "message": message}
+        again="call support_chat_send again with exactly this message.", answered=not_yes,
+        typed_yes=not turn_down), "message": message}
 
 
 def post_tool_call(tool_name: str = "", args: Optional[dict] = None, status: str = "", error_message: str = "",

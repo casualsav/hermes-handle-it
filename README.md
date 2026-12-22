@@ -78,7 +78,7 @@ A message that agrees, pays, cancels or shares a detail you did not allow is put
 
 A reply that turns an offer down is put to you the same way, so every offer is your call. The yes has to be yours: Handle It counts only the answer Hermes reports from its prompt or its question card. The model has to open that card, but the plugin replaces the question and the choices with its own, so the model cannot reword them, answer them, or claim you said yes. One yes covers one reply. Hermes marks the first choice of a question card "(Recommended)"; Handle It puts the no first, so a yes is never the one recommended.
 
-At Hermes's prompt, no answer closes the chat, with a word to support that you will follow up. On the question card, no answer (Hermes waits `agent.clarify_timeout`, 90 seconds unless you set it) leaves the chat open and the agent may ask once more. Where nobody can be asked at all (a scheduled job, a one-shot `-q` run), nothing is agreed.
+At Hermes's prompt, no answer closes the chat, with a word to support that you will follow up. On the question card, no answer (Hermes waits `agent.clarify_timeout`, 90 seconds unless you set it) leaves the chat open and the agent may ask once more. Where nobody can be asked at all (a scheduled job, a one-shot `-q` run), nothing is agreed and no offer is turned down.
 
 ### Browser
 
