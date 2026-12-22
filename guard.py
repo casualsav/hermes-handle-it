@@ -77,7 +77,7 @@ CONSENT = re.compile(
     r"let me know if (?:that|this|it) works|" + _SAY_YES + ")",
     re.I,
 )
-_WILL = r"(?:'ll| '?ll|'d| will| can| could| would| may| might|'m going to|'re going to| am going to| are going to)"
+_WILL = r"(?:'ll|'d| will| can| could| would| may| might|'m going to|'re going to| am going to| are going to)"
 _READY = (r"(?:'m|'re| am| are|'d be| would be| will be|'ll be|'d| would| can| could)?(?: also| only)? "
           r"(?:able|(?:more than )?happy|glad|willing|prepared|pleased|authori[sz]ed|allowed) to")
 _ALSO = r"(?: (?:also|only|just|certainly|definitely|gladly|still|even|absolutely|happily|go ahead and|be (?:able|happy|glad) to))*"
@@ -85,7 +85,8 @@ _GIVE = (r"(?:offer|give|issue|provide|do|refund|credit|send|replace|exchange|wa
          r"arrange|ship|reship|resend|reduce|lower|discount|match|put|switch|move|remove|cancel|close|cover|repair|fix|add|get you|"
          r"reimburse|compensate|return|meet you|propose|suggest|recommend|drop|knock|take|honou?r|approve|renew|charge)")
 PROPOSE = re.compile(
-    rf"(\b(?:i|we)(?:{_WILL}|{_READY}){_ALSO} {_GIVE}\b|\b(?:i|we) (?:propose|suggest|recommend)\b|"
+    r"(\b(?:i|we)(?:'?d| would)? (?:can|could|will|'?ll|am able to|are able to|be (?:happy|glad|able) to|happy to)(?: also)? "
+    rf"{_GIVE}\b|\b(?:i|we)(?:{_WILL}|{_READY}){_ALSO} {_GIVE}\b|\b(?:i|we) (?:propose|suggest|recommend)\b|"
     rf"\blet (?:me|us){_ALSO} {_GIVE}\b|"
     r"\boffer(?:ing|ed)?\b|\bhow about\b|\bwhat about\b|\bwhat if\b|\bwhy (?:don't|not)\b|\balternatively\b|\boptions?\b|"
     r"\bthe (?:best|most) (?:i|we) can\b|\bwhat (?:i|we) can (?:do|offer)\b|"

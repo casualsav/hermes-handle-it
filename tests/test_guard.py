@@ -237,7 +237,8 @@ I'm going to give you a $50 travel voucher for the trouble.
 Just to confirm, you want me to close the account today?
 Your options are store credit or a repair.
 We propose a partial reimbursement of 40 euros.
-Let me tell you why you should stay: I can give you 50% off.""".splitlines()
+Let me tell you why you should stay: I can give you 50% off.
+Id be happy to refund $36.""".splitlines()
 
 NOT_OFFERS = """Our refund policy is on the website.
 Your refund has been processed. You'll receive $180 in 5–7 business days.
