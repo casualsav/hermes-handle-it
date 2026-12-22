@@ -44,8 +44,8 @@ def is_code(text):
     for node in body:
         if isinstance(node, ast.AnnAssign) and node.value is None:   # "note: something" parses as an annotation
             continue
-        if not isinstance(node, ast.Expr):
-            return True
+        if not isinstance(node, ast.Expr):   # "return early" and "continue" parse too: words alone are prose
+            return isinstance(node, (ast.Import, ast.ImportFrom)) or re.search(r"[^\w\s]", text) is not None
         if isinstance(node.value, ast.Call) and re.search(r"\w\(", text):   # prose puts a space before a bracket
             return True
     return False
@@ -113,8 +113,8 @@ def scan(name, source):
 
 
 def main():
-    listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "*.py", *(f"*{s}" for s in MARKS)], cwd=ROOT, check=True,
-                            capture_output=True, text=True).stdout.split("\n")
+    listed = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard", "*.py", *(f"*{s}" for s in MARKS)], cwd=ROOT, check=True,
+                            capture_output=True, text=True).stdout.split("\0")
     names = [n for n in listed if n and (ROOT / n).exists()]
     if not names:
         sys.exit("comment check: git lists no source files, so nothing was checked")

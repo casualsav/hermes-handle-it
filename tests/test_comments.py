@@ -25,6 +25,7 @@ def test_this_repo_has_no_bad_comments():
     ("total = add(a, b)  # add the total\n", "restates", "x.py"),
     ("# ---- step one ----\nx = 1\n", "banner", "x.py"),
     ("# x = compute(3)\nx = 1\n", "dead code", "x.py"),
+    ("# import os\nx = 1\n", "dead code", "x.py"),
     ("# this used to divide by 100\nx = 1\n", "history", "x.py"),
     ("# TODO handle gaps\nx = 1\n", "excuse", "x.py"),
     ('def f():\n    """Skips bad rows for now."""\n', "excuse", "x.py"),
@@ -42,6 +43,7 @@ def test_a_bad_comment_is_caught(source, kind, name):
     "s = '# TODO not a comment'\n",
     "# the file is used to seed the average\nx = 1\n",
     "# the key used to sign requests\nx = 1\n",
+    "# nothing left to read:\n# return early\nx = 1\n",
     "with lock:  # both threads write the same temporary file\n    x = 1\n"])
 def test_a_useful_comment_passes(source):
     assert kinds(source) == []
