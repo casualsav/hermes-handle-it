@@ -686,3 +686,23 @@ def test_what_support_said_is_not_lost_when_the_page_cannot_be_read(tmp_path, mo
         with pytest.raises(ZeroDivisionError):
             s.wait_for_reply(max_wait_s=5)
     assert s.wait_for_reply(max_wait_s=5)["support_said"] == ["Dana: The label is free."]
+
+
+@pytest.mark.parametrize("intent, reply", [("agree", "Yes, the $50 works."), ("decline", "No thanks, I'd like a full refund.")])
+def test_the_question_shows_all_support_said_since_our_last_reply_in_its_order(tmp_path, intent, reply):
+    s, page = _offer_on_the_gate(tmp_path)
+    s.approval_refused(YES_36, "BLOCKED: Failed to send approval request to user.")
+    s.send("Is that all you can do?", ask=None, max_wait_s=5)
+    page.lines += ["Dana", "Let me ask my lead.", "I can offer a $50 refund.", "Would that work?", "It is a one-time thing."]
+    assert s.wait_for_reply()["status"] == "replied"
+    _, question = s.before_approval(reply, intent)
+    places = [question.index(line) for line in ("($36)", "my lead", "$50 refund", "Would that work?", "one-time", reply)]
+    assert places == sorted(places)
+
+
+def test_a_changed_offer_a_parallel_wait_already_told_still_stops_the_yes(tmp_path):
+    s, page = _offer_on_the_gate(tmp_path)
+    page.lines += ["Dana", "Actually I can only do $20."]
+    assert "Dana: Actually I can only do $20." in s.wait_for_reply(max_wait_s=5)["support_said"]
+    out = s.send(YES_36, intent="agree", ask=None, max_wait_s=5)
+    assert out["status"] == "support_spoke" and YES_36 not in page.sent
