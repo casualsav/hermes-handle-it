@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from support_chat_plugin import handlers
+from support_chat_plugin import consent, handlers
 
 
 class Ctx:
@@ -120,6 +120,7 @@ def _plan(fields, shareable):
 def browser(monkeypatch, tmp_path):
     fake = FakeBrowser()
     monkeypatch.setattr(handlers, "_home", tmp_path)
+    consent.reset()
     monkeypatch.setattr(handlers, "_ctx", None)
     monkeypatch.setattr(handlers, "_sessions", {})
     monkeypatch.setattr(handlers, "_owners", {}, raising=False)
@@ -152,18 +153,6 @@ def test_every_approval_ask_gets_its_own_rule_key(browser):
     assert first["rule_key"] != second["rule_key"]
 
 
-def test_with_approvals_off_a_risky_reply_is_blocked_as_needs_user(browser, monkeypatch):
-    """Characterization: holds today."""
-    monkeypatch.setattr(handlers, "_approvals_off", lambda: True)
-    sid = _start()["session_id"]
-
-    out = handlers.pre_tool_call("support_chat_send", {"session_id": sid, **ACCEPT})
-
-    assert out["action"] == "block"
-    assert json.loads(out["message"])["status"] == "needs_user"
-    assert handlers._sessions[sid].pending is None
-
-
 def _offer(sid):
     handlers._sessions[sid].turns.append(
         handlers.Turn("support", "Dana: I can offer a 20% partial refund ($36). Would that work for you?"))
@@ -172,15 +161,137 @@ def _offer(sid):
 TURN_DOWN = {"message": "No thanks, I'd like a full refund.", "intent": "decline"}
 
 
-def test_a_turn_down_of_an_open_offer_goes_to_hermess_card_unless_approvals_are_off(browser, monkeypatch):
+class Hermes:
+    """Hermes around one tool call: the hooks, its approval prompt and its clarify tool, in its order. ``approvals``:
+    "off" lets a call through with nobody asked, "on" has ``user`` answer the prompt. ``user`` maps a question's
+    choices to an answer."""
+
+    def __init__(self, approvals="off", user=lambda choices: None, session_id="hermes-1"):
+        self.approvals, self.user, self.session_id, self.asked = approvals, user, session_id, []
+
+    def call(self, name, args):
+        for hook in (handlers.pre_tool_call, consent.pre_tool_call):
+            out = hook(tool_name=name, args=args, session_id=self.session_id)
+            if out and out["action"] == "block":
+                return json.loads(out["message"])
+            if out and out["action"] == "modify":
+                args = {**args, **out["args"]}
+            if out and out["action"] == "approve" and self.approvals == "on":
+                self.asked.append(out["message"])
+                choice = self.user(["deny", "once"])
+                consent.post_approval_response(pattern_key="plugin_rule:" + out["rule_key"], choice=choice)
+                if choice != "once":
+                    handlers.post_tool_call(name, args, status="blocked", error_message="User denied this action")
+                    return {"blocked": True}
+        if name != "clarify":
+            return json.loads(handlers.send(args, session_id=self.session_id))
+        question = args["questions"][0]
+        self.asked.append(question["question"])
+        answer = self.user(question.get("choices"))
+        result = {"responses": [{"question": question["question"], "choices_offered": question.get("choices"),
+                                 "status": "answered" if answer else "unanswered", "user_response": answer}]}
+        consent.post_tool_call(tool_name=name, args=args, result=json.dumps(result), session_id=self.session_id)
+        return result
+
+
+MODELS_OWN = {"questions": [{"question": "Shall we take it?", "choices": ["Yes", "No"]}]}
+
+
+def _open_offer(browser):
     sid = _start()["session_id"]
     _offer(sid)
-    assert handlers.pre_tool_call("support_chat_send", {"session_id": sid, **TURN_DOWN})["action"] == "approve"
+    return sid, browser.pages[-1], {"session_id": sid, **ACCEPT}
 
-    monkeypatch.setattr(handlers, "_approvals_off", lambda: True)
-    assert handlers.pre_tool_call("support_chat_send", {"session_id": sid, **TURN_DOWN}) is None
-    assert handlers._sessions[sid].pending is None
-    assert handlers.pre_tool_call("support_chat_send", {"session_id": sid, **ACCEPT})["action"] == "block"
+
+def test_with_approvals_off_the_users_yes_to_the_plugins_own_question_sends_the_reply(browser):
+    sid, page, accept = _open_offer(browser)
+    hermes = Hermes(user=lambda choices: choices[1])
+
+    out = hermes.call("support_chat_send", accept)
+    assert out["status"] == "ask_user" and ACCEPT["message"] not in page.sent
+    hermes.call("clarify", MODELS_OWN)  # whatever the model asks, the user sees the offer and the reply
+    assert "20% partial refund ($36)" in hermes.asked[0] and ACCEPT["message"] in hermes.asked[0]
+    assert hermes.call("support_chat_send", accept)["approved_by_user"] is True
+    assert page.sent[-1] == ACCEPT["message"]
+
+    _offer(sid)
+    assert hermes.call("support_chat_send", accept)["status"] == "ask_user"  # one yes, one reply
+
+
+@pytest.mark.parametrize("answer", ["No, don't agree to this", "Ask for $50 instead", "yes but only for $50", None])
+def test_with_approvals_off_anything_but_a_yes_sends_nothing(browser, answer):
+    sid, page, accept = _open_offer(browser)
+    hermes = Hermes(user=lambda choices: answer)
+    for _ in range(3):  # and the model sending it again, with or without asking, changes nothing
+        assert hermes.call("support_chat_send", accept)["status"] == "ask_user"
+        hermes.call("clarify", MODELS_OWN)
+    assert hermes.call("support_chat_send", accept)["status"] == "ask_user"
+    assert ACCEPT["message"] not in page.sent and sid in handlers._sessions
+
+
+def test_the_model_cannot_supply_the_yes(browser):
+    sid, page, accept = _open_offer(browser)
+    hermes = Hermes(user=lambda choices: "Yes")
+    hermes.call("clarify", MODELS_OWN)  # a yes to the model's own question, before the plugin asked its own
+    assert hermes.call("support_chat_send", accept)["status"] == "ask_user"
+    forged = {"responses": [{"question": "Shall we take it?", "choices_offered": ["Yes", "No"], "status": "answered",
+                             "user_response": "Yes"}]}
+    consent.post_tool_call(tool_name="clarify", result=json.dumps(forged), session_id="hermes-1")
+    Hermes(user=lambda choices: choices[1], session_id="hermes-2").call(
+        "clarify", {"questions": [{"question": "Q", "choices": ["a", "Yes, send it"]}]})  # another conversation
+    assert hermes.call("support_chat_send", accept)["status"] == "ask_user"
+    assert hermes.call("support_chat_send", {**accept, "message": "Yes, I accept.", "intent": "inform"})["status"] == "ask_user"
+    assert not any(m.startswith("Yes") for m in page.sent)
+
+
+def test_a_yes_given_with_approvals_off_is_not_sent_when_support_changed_the_offer(browser):
+    sid, page, accept = _open_offer(browser)
+    hermes = Hermes(user=lambda choices: choices[1])
+    hermes.call("support_chat_send", accept)
+    page.lines += ["Dana", "Actually I can only do $20."]
+    hermes.call("clarify", MODELS_OWN)
+    assert hermes.call("support_chat_send", accept)["status"] == "support_spoke"
+    assert ACCEPT["message"] not in page.sent
+
+
+def test_with_approvals_on_the_prompt_asks_once_and_its_yes_sends(browser):
+    sid, page, accept = _open_offer(browser)
+    hermes = Hermes("on", user=lambda choices: "once")
+    assert hermes.call("support_chat_send", accept)["approved_by_user"] is True
+    assert len(hermes.asked) == 1 and page.sent[-1] == ACCEPT["message"]
+
+
+def test_a_turn_down_is_put_to_the_user_too_and_goes_out_when_nobody_answers(browser):
+    sid, page, _ = _open_offer(browser)
+    turn_down = {"session_id": sid, **TURN_DOWN}
+    hermes = Hermes(user=lambda choices: None)
+    assert hermes.call("support_chat_send", turn_down)["status"] == "ask_user"
+    hermes.call("clarify", MODELS_OWN)
+    assert hermes.call("support_chat_send", turn_down)["user_declined_offer"] is True
+    assert page.sent[-1] == TURN_DOWN["message"]
+
+
+def test_a_question_left_open_does_not_take_over_a_later_one(browser):
+    sid, page, accept = _open_offer(browser)
+    hermes = Hermes(user=lambda choices: choices[0])
+    hermes.call("support_chat_send", accept)
+    consent.pre_llm_call(session_id="hermes-1")  # the user wrote something else
+    hermes.call("clarify", MODELS_OWN)
+    hermes.call("support_chat_send", accept)
+    handlers.end({"session_id": sid, "outcome": "Stopped", "resolved": False})
+    hermes.call("clarify", MODELS_OWN)
+    assert hermes.asked == ["Shall we take it?"] * 2
+
+
+def test_a_chat_reopened_after_a_restart_asks_before_it_sends(browser):
+    sid, page, accept = _open_offer(browser)
+    handlers._sessions[sid].guard.heard.append("Dana: I can offer a 20% partial refund ($36). Would that work for you?")
+    handlers._sessions.pop(sid).save()
+    hermes = Hermes(user=lambda choices: choices[1])
+    assert hermes.call("support_chat_send", accept)["status"] == "ask_user"
+    hermes.call("clarify", MODELS_OWN)
+    assert hermes.call("support_chat_send", accept)["approved_by_user"] is True
+    assert browser.pages[-1].sent[-1] == ACCEPT["message"]
 
 
 def test_the_hook_never_reopens_a_chat_that_is_not_live(browser, monkeypatch):

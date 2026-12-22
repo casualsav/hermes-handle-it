@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from support_chat_plugin import handlers, phone, phone_tools
+from support_chat_plugin import consent, handlers, phone, phone_tools
 from support_chat_plugin.bland import Bland, BlandError
 from support_chat_plugin.phone import NO, YES, CallSession
 from support_chat_plugin.session import Turn
@@ -48,14 +48,21 @@ def standin(tmp_path, monkeypatch, make_ctx):
                                                     "call_bridge_port": port}))
     monkeypatch.setattr(phone, "POLL_S", 0.05)
     monkeypatch.setattr(standin_mod, "PRICED_AFTER_S", 0.2)  # later than one poll, so the wait for it is covered
-    monkeypatch.setattr(handlers, "_approvals_off", lambda: False)
-    monkeypatch.setattr(phone_tools, "_approved", {})
+    consent.reset()
     monkeypatch.setattr(phone_tools, "_client", Bland(api_key="test-key", base_url=s.url))
     handlers.configure(tmp_path)
     yield s
     phone_tools.shutdown()
     s.close()
     handlers.configure(None)
+
+
+def _approve(tool_name, args):
+    """The user says yes at Hermes's approval prompt."""
+    directive = phone_tools.pre_tool_call(tool_name=tool_name, args=args)
+    assert directive["action"] == "approve"
+    consent.post_approval_response(pattern_key="plugin_rule:" + directive["rule_key"], choice="once")
+    return directive
 
 
 ARGS = {"phone_number": "+1 (800) 555-0142", "company": "Northwind Outfitters",
@@ -67,7 +74,7 @@ ARGS = {"phone_number": "+1 (800) 555-0142", "company": "Northwind Outfitters",
 def _run(user, **extra):
     args = {**ARGS, **extra}
     # Hermes runs the hook, asks the user at its approval gate, and runs the tool only on a yes.
-    assert phone_tools.pre_tool_call(tool_name="support_call_start", args=args)["action"] == "approve"
+    _approve("support_call_start", args)
     out = json.loads(phone_tools.start(args, parent_agent=user))
     sid = out["session_id"]
     while out["status"] != "call_ended":
@@ -119,24 +126,48 @@ def test_the_call_itself_waits_for_the_users_ok(standin):
 
 def test_a_placed_call_asks_the_agent_to_report_it(standin):
     """Hermes's gate can answer yes with nobody asked (yolo), so the result itself says to report back."""
-    assert phone_tools.pre_tool_call(tool_name="support_call_start", args=dict(ARGS))["action"] == "approve"
+    _approve("support_call_start", dict(ARGS))
     out = json.loads(phone_tools.start(dict(ARGS), parent_agent=User([NO, YES])))
     assert "+18005550142" in out["tell_user"] and "bland.ai" in out["tell_user"]
 
 
 def test_a_call_that_skipped_the_approval_is_not_placed(standin):
     out = json.loads(phone_tools.start(dict(ARGS), parent_agent=User([YES])))
-    assert "Not placed" in out["error"] and standin.calls == {}
-    phone_tools.pre_tool_call(tool_name="support_call_start", args=dict(ARGS))
+    assert out["status"] == "ask_user" and standin.calls == {}
+    _approve("support_call_start", dict(ARGS))
     changed = json.loads(phone_tools.start({**ARGS, "max_minutes": 120}, parent_agent=User([YES])))
-    assert "Not placed" in changed["error"] and standin.calls == {}  # approved 30 minutes, not 120
+    assert changed["status"] == "ask_user" and standin.calls == {}  # approved 30 minutes, not 120
 
 
-def test_with_approvals_off_the_call_is_not_placed(standin, monkeypatch):
-    monkeypatch.setattr(handlers, "_approvals_off", lambda: True)
-    directive = phone_tools.pre_tool_call(tool_name="support_call_start", args=dict(ARGS))
-    assert directive["action"] == "block" and json.loads(directive["message"])["status"] == "needs_user"
-    assert "Not placed" in json.loads(phone_tools.start(dict(ARGS), parent_agent=User([YES])))["error"]
+def _clarify(pick, session_id="hermes-1"):
+    """The model calls clarify; Hermes shows what the plugin put in it and returns the user's pick."""
+    q = consent.pre_tool_call(tool_name="clarify", args={}, session_id=session_id)["args"]["questions"][0]
+    result = {"responses": [{"question": q["question"], "choices_offered": q["choices"], "status": "answered",
+                             "user_response": q["choices"][pick]}]}
+    consent.post_tool_call(tool_name="clarify", result=json.dumps(result), session_id=session_id)
+    return q["question"]
+
+
+def test_with_approvals_off_the_call_and_a_yes_on_it_wait_for_the_users_answer(standin):
+    """With approvals off Hermes runs the tool although its prompt asked nobody."""
+    def call(tool, run, args):
+        phone_tools.pre_tool_call(tool_name=tool, args=args)
+        return json.loads(run(args, session_id="hermes-1"))
+
+    args = dict(ARGS)
+    assert call("support_call_start", phone_tools.start, args)["status"] == "ask_user"
+    assert "+18005550142" in _clarify(0)
+    assert call("support_call_start", phone_tools.start, args)["status"] == "ask_user" and standin.calls == {}
+    _clarify(1)
+    out = call("support_call_start", phone_tools.start, args)
+    assert out["status"] == "needs_answer" and len(standin.calls) == 1
+
+    yes = {"session_id": out["session_id"], "answer": "yes", "max_wait_s": 60}
+    assert call("support_call_wait", phone_tools.wait, yes)["status"] == "ask_user"
+    assert phone_tools._calls[out["session_id"]].questions[0]["answer"] is None
+    assert standin_mod.PARTIAL in _clarify(1)
+    assert call("support_call_wait", phone_tools.wait, yes)["status"] == "call_ended"
+    assert [c["got"]["decision"] for c in next(iter(standin.calls.values())).tool_calls] == ["accepted"]
 
 
 def test_the_key_is_read_through_hermess_secret_scope(monkeypatch):
@@ -155,7 +186,7 @@ def test_the_key_is_read_through_hermess_secret_scope(monkeypatch):
 def _start_unasked(**extra):
     """A call placed from a gateway: Hermes passes the tool no agent, so nobody can be asked directly."""
     args = {**ARGS, **extra}
-    assert phone_tools.pre_tool_call(tool_name="support_call_start", args=args)["action"] == "approve"
+    _approve("support_call_start", args)
     return json.loads(phone_tools.start(args, session_id="hermes-1"))
 
 
@@ -178,8 +209,8 @@ def test_with_nobody_to_ask_the_question_goes_back_to_the_model_and_the_call_hol
 def test_a_yes_from_the_model_goes_through_hermess_approval_card(standin):
     sid = _start_unasked()["session_id"]
     args = {"session_id": sid, "answer": "yes", "max_wait_s": 60}
-    directive = phone_tools.pre_tool_call(tool_name="support_call_wait", args=args)
-    assert directive["action"] == "approve" and directive["rule_key"].startswith(f"support_call:{sid}:")
+    directive = _approve("support_call_wait", args)
+    assert directive["rule_key"].startswith(f"support_call:{sid}:")
     assert standin_mod.PARTIAL in directive["message"] and "Yes, the $36 partial refund works." in directive["message"]
 
     out = json.loads(phone_tools.wait(args, session_id="hermes-1"))
@@ -193,14 +224,13 @@ def test_a_yes_from_the_model_goes_through_hermess_approval_card(standin):
 def test_a_yes_that_skipped_the_card_or_was_refused_there_is_not_recorded(standin):
     sid = _start_unasked()["session_id"]
     args = {"session_id": sid, "answer": "yes", "max_wait_s": 5}
-    out = json.loads(phone_tools.wait(args))
-    assert "approval prompt" in out["error"]
+    assert json.loads(phone_tools.wait(args))["status"] == "ask_user"
     assert phone_tools._calls[sid].questions[0]["answer"] is None
 
-    assert phone_tools.pre_tool_call(tool_name="support_call_wait", args=args)["action"] == "approve"
+    _approve("support_call_wait", args)
     phone_tools.post_tool_call(tool_name="support_call_wait", args=args, status="blocked", error_message="User denied")
-    assert "approval prompt" in json.loads(phone_tools.wait(args))["error"]
-    assert phone_tools._calls[sid].questions[0]["answer"] is None and phone_tools._approved == {}
+    assert json.loads(phone_tools.wait(args))["status"] == "ask_user"
+    assert phone_tools._calls[sid].questions[0]["answer"] is None
 
 
 @pytest.mark.parametrize("answer, decision", [("no", "declined"), ("end", "stop")])
@@ -254,9 +284,8 @@ def _fake_clock_call(tmp_path, monkeypatch, **kw):
                        tmp_path, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s), **kw)
     call.call_id = "x"
     monkeypatch.setattr(phone_tools, "_calls", {call.id: call})
-    monkeypatch.setattr(phone_tools, "_approved", {})
+    consent.reset()
     monkeypatch.setattr(phone_tools, "_client", Done())
-    monkeypatch.setattr(handlers, "_approvals_off", lambda: False)
     return call, now
 
 
@@ -275,7 +304,7 @@ def test_a_typed_answer_with_an_unlisted_detail_gets_the_card_and_plain_guidance
     call, _ = _fake_clock_call(tmp_path, monkeypatch)
     got = _held_question(call, ZIP, "Let me check with the account holder.")
     detail = {"session_id": call.id, "answer": "The zip code is 04032."}
-    assert "approval prompt" in json.loads(phone_tools.wait(detail))["error"]  # not without the card
+    assert json.loads(phone_tools.wait(detail))["status"] == "ask_user"  # not without the user
     directive = phone_tools.pre_tool_call(tool_name="support_call_wait", args=detail)
     assert directive["action"] == "approve" and ZIP in directive["message"] and "04032" in directive["message"]
     assert "not list as shareable" in directive["message"]
@@ -346,7 +375,7 @@ def test_the_bridge_answers_a_ping_for_its_call_and_records_nothing(tmp_path):
 def test_a_call_whose_bridge_address_does_not_reach_the_bridge_is_not_placed(standin, monkeypatch, make_ctx):
     # a tunnel that forwards somewhere else: here the stand-in, which knows no /calls/<id>/check
     monkeypatch.setattr(handlers, "_ctx", make_ctx({"call_bridge_url": standin.url, "call_bridge_port": _free_port()}))
-    assert phone_tools.pre_tool_call(tool_name="support_call_start", args=dict(ARGS))["action"] == "approve"
+    _approve("support_call_start", dict(ARGS))
     out = json.loads(phone_tools.start(dict(ARGS), parent_agent=User([YES])))
     assert out["error"].startswith(f"Not placed: the approval bridge address ({standin.url}) does not reach")
     assert f"127.0.0.1:{phone_tools._bridge.port}" in out["error"]
@@ -374,7 +403,7 @@ def test_a_bridge_check_that_fails_says_why_without_the_token(tmp_path):
 
 
 def test_a_call_whose_bridge_address_reaches_the_bridge_is_placed(standin):
-    assert phone_tools.pre_tool_call(tool_name="support_call_start", args=dict(ARGS))["action"] == "approve"
+    _approve("support_call_start", dict(ARGS))
     out = json.loads(phone_tools.start(dict(ARGS), parent_agent=User([NO, YES])))
     assert "error" not in out and len(standin.calls) == 1
     assert next(iter(standin.calls.values())).payload["tools"][0]["url"].startswith(
@@ -446,22 +475,22 @@ def test_a_call_that_may_have_been_placed_is_not_placed_again(standin, monkeypat
     server = Mute("silent")
     monkeypatch.setattr(phone_tools, "_client", Bland(api_key="test-key", base_url=server.url, timeout_s=0.3))
     try:
-        phone_tools.pre_tool_call(tool_name="support_call_start", args=dict(ARGS))
+        _approve("support_call_start", dict(ARGS))
         out = json.loads(phone_tools.start(dict(ARGS), parent_agent=User([YES])))
         assert "may or may not have been placed" in out["error"] and "call log" in out["error"]
         assert "not place it again" in out["error"].lower()
         again = json.loads(phone_tools.start(dict(ARGS), parent_agent=User([YES])))
-        assert "Not placed" in again["error"] and server.requests == 1
+        assert again["status"] == "ask_user" and server.requests == 1
     finally:
         server.close()
 
 
 def test_a_refused_call_cannot_be_placed_later(standin):
-    assert phone_tools.pre_tool_call(tool_name="support_call_start", args=dict(ARGS))["action"] == "approve"
+    _approve("support_call_start", dict(ARGS))
     phone_tools.post_tool_call(tool_name="support_call_start", args=dict(ARGS), status="blocked",
                                error_message="User denied")
     out = json.loads(phone_tools.start(dict(ARGS), parent_agent=User([YES])))
-    assert "Not placed" in out["error"] and standin.calls == {}
+    assert out["status"] == "ask_user" and standin.calls == {}
 
 
 @pytest.mark.parametrize("args", [
@@ -475,7 +504,7 @@ def test_a_never_share_value_never_goes_to_bland(standin, args):
     assert plan is None and "never_share" in why
     assert phone_tools.pre_tool_call(tool_name="support_call_start", args=args) is None
     out = json.loads(phone_tools.start(args, parent_agent=User([YES])))
-    assert "never_share" in out["error"] and standin.calls == {} and phone_tools._approved == {}
+    assert "never_share" in out["error"] and standin.calls == {}
     assert phone_tools._plan({**ARGS, "never_share": ["", " - "]})[0] is not None
 
 

@@ -22,7 +22,7 @@ category: automation
 title: Handle It
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/casualsav/hermes-handle-it
-version: "0.5.0"
+version: "0.6.0"
 platforms: [linux, macos]
 capabilities:
   provides_tools:
@@ -37,6 +37,7 @@ capabilities:
     - pre_llm_call
     - pre_tool_call
     - post_tool_call
+    - post_approval_response
     - on_session_finalize
   provides_middleware: []
   requires_env:

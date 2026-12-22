@@ -30,11 +30,12 @@ agrees to anything or shares a detail it was not given:
 2. The bridge holds the request, and the question comes back to Hermes's agent as the result of
    `support_call_start` or `support_call_wait` (`needs_answer`). The agent answers it with
    `support_call_wait` and `answer`: `yes`, `no`, `end`, or your own words.
-3. A `yes` is never the agent's to give: it goes through Hermes's approval prompt, which shows you
-   what support said and what the voice agent will answer. So do your own words when they share
-   a detail that is not on your list or commit you to something. A `no` or an `end` needs no
-   prompt. Where Hermes hands the plugin a way to ask you directly, it asks you itself with three
-   choices instead: *Yes, go ahead*, *No: keep working toward the goal*, *End the call*.
+3. A `yes` is never the agent's to give: it is put to you at Hermes's approval prompt, or on its
+   question card when approvals are off, with what support said and what the voice agent will
+   answer. So are your own words when they share a detail that is not on your list or commit you
+   to something. A `no` or an `end` needs no prompt. Where Hermes hands the plugin a way to ask you
+   directly, it asks you itself with three choices instead: *Yes, go ahead*, *No: keep working
+   toward the goal*, *End the call*.
 4. One request is held for 50 seconds (the tool's timeout is sent as 60 seconds, the top of the
    range bland.ai documents). If you have not answered by then, the bridge answers `pending` with
    a ticket: the voice agent asks support to hold a little longer and, when they reply, asks the
@@ -64,8 +65,8 @@ plugin. The guarantees are:
 - It is never told a detail you didn't allow, and `never_share` values never leave your machine:
   a call whose goal, company or shareable details contain one (case, spacing and accents aside) is
   refused before you are asked to approve it, and nothing is placed.
-- Its yes depends on your answer through the bridge, and a yes reaches the bridge only through Hermes's
-  approval prompt.
+- Its yes depends on your answer through the bridge, and a yes reaches the bridge only when you gave
+  it at Hermes's approval prompt or on its question card.
 - After the call, every line it said is checked against your list and your approvals. Anything
   outside them is written into the transcript's **Check** line.
 

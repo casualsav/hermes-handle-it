@@ -37,6 +37,7 @@ STILL_HERE = ("Still here, thank you. I'm waiting on the account holder and will
 WAITING_LINES = (HOLD, STILL_HERE)  # said without the model; they answer nothing support asked
 FOLLOW_UP = ("Thank you for your patience. The account holder has stepped away and can't confirm right now, "
              "so they will follow up with you directly.")
+ANSWERED_OTHERWISE = "the user answered in their own words"
 ONE_AT_A_TIME = {"status": "busy", "detail": "The user is still deciding on another reply in this chat. Nothing was sent; wait for that."}
 QUIET_S = 3.0  # a reply counts once the support side has been quiet this long
 HEARTBEAT_S = 60.0  # how often a long wait tells the user it is still holding
@@ -75,9 +76,10 @@ class ChatSession:
         self.approvals: list[dict] = []
         self.ended = False
         self.closed = False
-        # A message Hermes's approval gate is asking the user about. In memory only: after a restart nobody
-        # can say the gate's yes was for it.
+        # A message the user is being asked about; ``send`` is called with it only after their yes (``handlers.send``).
+        # In memory only: after a restart nobody can say a yes was for it.
         self.pending: Optional[str] = None
+        self.pending_question = ""  # what the user is asked about it
         self.pending_offer: Optional[tuple[str, str]] = None  # (offer, "accept" or "decline") the pending reply gives
         self.deciding: list[str] = []  # what support had said when the user was last asked, in its order
         self._deciding_on = ""  # the line of it the reply answers: the open offer, or the last
@@ -376,15 +378,17 @@ class ChatSession:
             self.pending, self.pending_offer = message, (offer, "decline")
             self.progress("Support made an offer: waiting for your call.")
             self.save()
-            return "turn_down", "\n".join(_offer_lines(self.deciding, offer, message, False)
-                                           + ["Allow sends this reply; deny sends nothing and the offer stays open."])
+            self.pending_question = "\n".join(_offer_lines(self.deciding, offer, message, False)
+                                              + ["Allow sends this reply; deny sends nothing and the offer stays open."])
+            return "turn_down", self.pending_question
         accepting = intent in ("agree", "pay") or bool(self.guard.commitments(message))
         self._hold()
         self.pending = message
         self.pending_offer = (offer, "accept") if offer and accepting else None
         self.progress("Waiting for your OK before replying.")
         self.save()
-        return "ask", _question(self.deciding, message, findings)
+        self.pending_question = _question(self.deciding, message, findings)
+        return "ask", self.pending_question
 
     def approval_refused(self, message: str, reason: str) -> Optional[str]:
         """Hermes's gate did not let ``message`` through (it runs after the hook, so only the block
@@ -405,8 +409,8 @@ class ChatSession:
                 self.decided[offer] = "decline"  # no to accepting is no to the offer
             what = "turn-down" if call == "decline" else "reply"
             self.approvals.append({"asked": message, "answer": "declined" if declined else "blocked"})
-            self.turns.append(Turn("note", f"You declined this {what}; the {what} was not sent." if declined
-                                   else f"Hermes blocked this {what}; the {what} was not sent."))
+            who = "You declined" if declined else "You answered otherwise about" if reason == ANSWERED_OTHERWISE else "Hermes blocked"
+            self.turns.append(Turn("note", f"{who} this {what}; the {what} was not sent."))
             self.save()
             return "declined" if declined else "blocked"
         self.approvals.append({"asked": message, "answer": None})
@@ -510,8 +514,7 @@ class ChatSession:
         if late:
             return late
         if approved:
-            # Hermes's approval gate asked the user about exactly this message and they said yes:
-            # the tool only runs after that yes.
+            # The user was asked about exactly this message and said yes.
             self.pending = None
             offer, call = self.pending_offer or (None, None)
             if call == "decline":
@@ -542,7 +545,6 @@ class ChatSession:
                 reply["hint"] = "Support asked something just before your message went out: answer it, or wait again."
         reply["sent"] = message
         if info.get("approved_by_user"):
-            # Hermes's gate can answer yes with nobody asked (yolo), and the plugin cannot tell: say it every time.
             reply["tell_user"] = ("This reply needed the account holder's OK and has been sent. In your next message "
                                   f"to the user, say plainly what it agreed to, paid, cancelled or shared: \"{message}\"")
         return reply

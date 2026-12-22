@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from . import prechat
+from . import consent, prechat
 from .browser import Browser, BrowserUnavailable, Refused
-from .session import ChatSession, Turn
+from .session import ANSWERED_OTHERWISE, ChatSession, Turn
 
 logger = logging.getLogger(__name__)
 
@@ -359,8 +359,17 @@ def send(args: dict, parent_agent=None, **hermes) -> str:
         return _err(str(exc))
     intent = str(args.get("intent") or "inform")
     try:
+        key, holder = _consent_key(session, message), _hermes_session(parent_agent, hermes)
+        if session.pending != message:
+            consent.drop(_consent_key(session, ""))
         with session.at_page():
-            return _ok(session.send(message, intent=intent, ask=_asker(parent_agent), max_wait_s=_wait_s(args)))
+            if session.pending == message and not (_turn_down_unanswered(session, key) or consent.take(key)):
+                return _ok(_ask_user(session, message, holder))
+            consent.drop(_consent_key(session, ""))
+            out = session.send(message, intent=intent, ask=_asker(parent_agent), max_wait_s=_wait_s(args))
+            if out["status"] == "needs_user" and session.before_approval(message, intent)[0] in ("ask", "turn_down"):
+                return _ok(_ask_user(session, message, holder))  # a chat reopened just now: the hook had nothing to ask
+            return _ok(out)
     except Exception as exc:
         session.save()
         return _err(f"Sending failed: {exc}", session_id=session.id)
@@ -386,57 +395,58 @@ def end(args: dict, parent_agent=None, **hermes) -> str:
     with _lock:
         _sessions.pop(session.id, None)
         _owners.pop(session.id, None)
+    consent.drop(_consent_key(session, ""))
     session.progress(f"Chat closed. Transcript: {result['transcript_file']}")
     return _ok(result)
 
 
+def _consent_key(session: ChatSession, message: str) -> str:
+    return f"chat:{session.id}:{message}"
+
+
 def pre_tool_call(tool_name: str = "", args: Optional[dict] = None, **_kw):
-    """Route every risky chat message through Hermes's own approval gate (CLI prompt, gateway
-    buttons, any approval transport the user set up), which the model cannot skip and which
-    fails closed when nobody is there to answer."""
+    """Put every risky chat message to the user at Hermes's own approval prompt (CLI prompt, gateway buttons).
+    ``send`` types it only when they said yes, there or to the question ``consent`` has Hermes ask."""
     if tool_name != "support_chat_send" or not isinstance(args, dict):
         return None
     message = str(args.get("message") or "").strip()
     if not message:
         return None
     # Only a chat live in this process: reopening one can outlast Hermes's time limit for a hook. The tool
-    # reopens it and its own gate asks the user, or refuses when nobody can be asked.
+    # reopens it and asks the user itself.
     with _lock:
         session = _sessions.get(_sid(args.get("session_id")))
     if session is None:
         return None
+    key = _consent_key(session, message)
+    if session.pending == message and (consent.said_yes(key) or _turn_down_unanswered(session, key)):
+        return None  # already put to them; ``send`` still stops it when support said something new since
     with session.at_page():
         action, text = session.before_approval(message, str(args.get("intent") or "inform"))
     if action == "block":
         return {"action": "block", "message": text}
     if action in ("ask", "turn_down"):
-        if _approvals_off():
-            if action == "turn_down":
-                # Turning an offer down never needed anyone's OK; with nobody to ask it goes through.
-                session.pending = None
-                session.save()
-                return None
-            # The gate would wave it through with nobody asked; agreeing for the user is not ours to do.
-            session.pending = None
-            session.save()
-            return {"action": "block", "message": json.dumps({
-                "status": "needs_user", "question": text,
-                "detail": "Not sent: this needs the user's OK and Hermes approvals are turned off here, so nobody "
-                          "can be asked. Tell the user what support offers, ask them, and send it only after they "
-                          "say yes in their next message."})}
-        # A fresh rule key per ask: an "always" answer never waves through the same words for a later offer.
-        return {"action": "approve", "message": text, "rule_key": f"support_chat:{session.id}:{time.time_ns()}"}
+        return consent.gate(key, text, f"support_chat:{session.id}")
     return None
 
 
-def _approvals_off() -> bool:
-    try:
-        from hermes_cli.config import load_config
+def _turn_down_unanswered(session: ChatSession, key: str) -> bool:
+    """A turn-down the user was asked about and did not answer: it never needed anyone's OK, so it may go."""
+    return bool(session.pending_offer) and session.pending_offer[1] == "decline" and consent.asked(key)
 
-        mode = (load_config() or {}).get("approvals", {}).get("mode", "manual")
-    except Exception:
-        return False
-    return mode is False or str(mode).strip().lower() in ("off", "false", "never", "yolo", "none")
+
+def _ask_user(session: ChatSession, message: str, hermes_session: Optional[str]) -> dict:
+    """Nobody was asked about ``message`` on the way here: have Hermes put it to the user now."""
+    def not_yes(answer: Optional[str]) -> None:
+        with session.at_page():
+            session.approval_refused(message, "denied by user" if answer == "no" else ANSWERED_OTHERWISE)
+
+    turn_down = bool(session.pending_offer) and session.pending_offer[1] == "decline"
+    return {**consent.ask(
+        hermes_session, _consent_key(session, message), session.pending_question,
+        yes="Turn the offer down: send this reply" if turn_down else "Yes, send it",
+        no="Don't send it" if turn_down else "No, don't agree to this",
+        again="call support_chat_send again with exactly this message.", answered=not_yes), "message": message}
 
 
 def post_tool_call(tool_name: str = "", args: Optional[dict] = None, status: str = "", error_message: str = "",
@@ -532,7 +542,7 @@ START = {
         "agent for as long as it takes and asks the user before anything is agreed. "
         "Opens the page, finds the chat (clicking a chat button if needed) and waits for the first greeting. "
         "Then loop: read what support said, reply with support_chat_send, or keep holding with support_chat_wait "
-        "when they ask you to wait; there is no time limit. Every offer support makes is the user's call, even one that falls short of the goal: do not accept or turn it down yourself and never ask with clarify; reply with the acceptance you would send (e.g. 'Yes, I'll take the $36 partial refund', intent 'agree') and the plugin shows it to the user, who approves or declines it. If they decline, nothing is sent: keep working toward the goal. If nobody answers, nothing is sent either: the plugin tells support the user will follow up and closes the chat, so tell the user that. The same check runs on anything that pays, cancels, changes the account, or shares a detail not in `shareable`. End with support_chat_end and tell the user the outcome. "
+        "when they ask you to wait; there is no time limit. Every offer support makes is the user's call, even one that falls short of the goal: do not accept or turn it down yourself, and call clarify about one only when a result has status ask_user; reply with the acceptance you would send (e.g. 'Yes, I'll take the $36 partial refund', intent 'agree') and the plugin shows it to the user, who approves or declines it. If they decline, nothing is sent: keep working toward the goal. If nobody answers, nothing is sent either: the plugin tells support the user will follow up and closes the chat, so tell the user that. The same check runs on anything that pays, cancels, changes the account, or shares a detail not in `shareable`. End with support_chat_end and tell the user the outcome. "
         + SIGN_IN
     ),
     "parameters": {
@@ -557,7 +567,7 @@ SEND = {
     "description": (
         "Send one message in the support chat and wait for support's reply (up to max_wait_s, then status "
         "still_waiting: call support_chat_wait). Every message is checked: one that agrees to an offer, pays, "
-        "cancels or shares an unlisted detail is shown to the user for approval first (do not ask them yourself); "
+        "cancels or shares an unlisted detail is shown to the user for approval first (do not ask them yourself, except with clarify when the result is status ask_user); "
         "if they deny it, it is not sent: keep negotiating or end the chat. Keep messages short and polite, like a person in a chat."
     ),
     "parameters": {
