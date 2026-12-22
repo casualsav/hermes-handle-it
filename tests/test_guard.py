@@ -411,6 +411,19 @@ def test_an_instruction_beside_something_only_spoken_of_needs_the_user(text):
     assert kinds(make().commitments(text)) == ["commitment"]
 
 
+@pytest.mark.parametrize("text", ["I agree to the $50 fee.", "I'm fine with that cost.", "OK with the fee", "We approve the payment",
+                                  "I'm happy to cover the shipping cost."])
+def test_agreeing_to_a_cost_nobody_offered_needs_the_user(text):
+    assert kinds(make().commitments(text)) == ["commitment"]
+
+
+@pytest.mark.parametrize("line", ["Can I have your order number, please?", "May I have the name on the order, please?"])
+def test_a_polite_question_for_a_fact_is_not_an_offer(line):
+    g = make(heard=[line], allowed={"order number": "1234", "full_name": "Sam Rivera"})
+    assert not is_offer(line)
+    assert g.check("Sure, it's 1234") == [] and g.check("It's Rivera") == []
+
+
 def test_may_i_ask_is_not_a_date_of_birth():
     g = make(heard=["What is your date of birth?"])
     assert [f.why for f in g.details("May I ask why you need it?")] == []

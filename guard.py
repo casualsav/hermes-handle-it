@@ -50,7 +50,8 @@ AFFIRM = re.compile(
 )
 _THING = r"(?:charge|payment|upgrade|downgrade|renewal|purchase|order)"
 PAYMENT = re.compile(
-    r"\b(pay|paying|charge|accept (?:the|a|that|this)\b[^.?!]{0,20}\b(?:fee|cost|payment)|"
+    r"\b(pay|paying|charge|(?:accept|agree (?:to|with)|approve|(?:ok|okay|fine|happy|good) (?:with|to cover)|cover) "
+    r"(?:the|an?|that|this|your)\b[^.?!]{0,30}\b(?:fee|cost|payment|price|penalty)s?|"
     r"purchase (?:it|one|the|this|that|an?|another)|buy|order (?:it|one|the)|upgrade|downgrade|subscribe|unsubscribe|sign (?:me )?up|"
     r"authori[sz]e|i approve|renew|cancel(?:l?ing)?|terminate|close (?:my |the |this )?(?:account|subscription|plan|membership)|"
     r"confirm (?:the |my |this )?(?:order|purchase|payment|booking|cancell?ation|subscription|upgrade|downgrade)"
@@ -163,6 +164,7 @@ NOT_JUST_A_FACT = re.compile(
 def _one_clause(sentence: str) -> str:
     """``sentence`` without its greeting when it says one thing only, else ""."""
     rest = re.sub(_HELLO, "", sentence, flags=re.I)
+    rest = re.sub(r",? (?:please|thanks|thank you)(?=\W*$)", "", rest, flags=re.I)
     return "" if MORE_SAID.search(rest) else rest
 
 
@@ -470,7 +472,7 @@ class Guard:
             return []
         words = {_norm(w).strip(".") for w in re.split(r"[\s,]+", text)}
         for label, value in self.allowed.items():  # a last name alone, of the name the user listed
-            if re.search(r"\bname\b", str(label), re.I) and \
+            if re.search(r"(?:\b|_)name\b", str(label), re.I) and \
                     any(len(part) >= 3 and part in words for part in (_norm(w).strip(".") for w in str(value).split())):
                 return []
         return [Finding("detail", message.strip(), "the support agent asked for a detail that is not on your shareable list")]
