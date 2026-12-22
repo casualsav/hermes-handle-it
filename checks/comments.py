@@ -19,7 +19,7 @@ LINK = re.compile(r"https?://")
 BANNER = re.compile(r"([-=*~#_])\1{2,}")
 EXCUSE = re.compile(r"\b(TODO|FIXME|HACK|XXX)\b|(?i:\b(work-?arounds?|work(s|ing)? around|for now|temporar(y|ily)(?! (file|folder|director))|hacky|"
                     r"quick fix|band-?aid)\b)")
-HISTORY = re.compile(r"(?i)(?<!\bis )(?<!\bare )(?<!\bbe )\bused to\b|\b(no longer|previously|formerly)\b|"
+HISTORY = re.compile(r"(?i)\b(it|this|that|these|they|we|which|there) used to\b|\b(no longer|previously|formerly)\b|"
                      r"\b(was|were|been) (added|changed|moved|removed|renamed|replaced|rewritten)\b|"
                      r"\b(as requested|(in|per) the (brief|owner|review))\b|\b(ask|issue|PR|task|ticket) ?#?\d+\b")
 MARKS = {".sh": "#", ".yml": "#", ".yaml": "#", ".js": "//"}
@@ -118,7 +118,7 @@ def main():
     names = [n for n in listed if n and (ROOT / n).exists()]
     if not names:
         sys.exit("comment check: git lists no source files, so nothing was checked")
-    bad = [(n, *f) for n in names for f in scan(n, (ROOT / n).read_text())]
+    bad = [(n, *f) for n in names for f in scan(n, (ROOT / n).read_text(encoding="utf-8"))]
     for name, line, kind, text in bad:
         print(f"{name}:{line}: {kind}: \"{text}\"\n    {ADVICE[kind]}.")
     print(f"comment check: {len(bad)} bad in {len(names)} files")

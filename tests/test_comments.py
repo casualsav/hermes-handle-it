@@ -41,6 +41,7 @@ def test_a_bad_comment_is_caught(source, kind, name):
     "# workaround for https://github.com/duckdb/duckdb/issues/1\nx = 1\n",
     "s = '# TODO not a comment'\n",
     "# the file is used to seed the average\nx = 1\n",
+    "# the key used to sign requests\nx = 1\n",
     "with lock:  # both threads write the same temporary file\n    x = 1\n"])
 def test_a_useful_comment_passes(source):
     assert kinds(source) == []
