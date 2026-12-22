@@ -318,3 +318,34 @@ def test_a_support_request_is_pointed_at_the_plugins_tools():
         user_message=[{"type": "text", "text": "Call their customer service line and ask about returns"}])["context"]
     assert handlers.pre_llm_call(user_message="What's the weather in Lisbon tomorrow?") is None
     assert handlers.pre_llm_call(user_message=None) is None
+
+
+def test_a_chat_is_looked_after_while_hermes_waits_for_the_users_answer(browser, monkeypatch):
+    """The hook has returned its question and no tool runs: support asking for somebody is answered all the same."""
+    import time
+
+    from support_chat_plugin import session
+
+    monkeypatch.setattr(handlers, "ATTEND_EVERY_S", 0.01)
+    monkeypatch.setattr(handlers, "_keeper", None)
+    monkeypatch.setattr(session, "QUIET_S", 0.02)
+    sid = _start()["session_id"]
+    page = browser.pages[-1]
+    assert handlers.pre_tool_call("support_chat_send", {"session_id": sid, **ACCEPT})["action"] == "approve"
+    page.lines += ["Dana", "Are you still there?"]
+    keeper, until = handlers._keeper, time.monotonic() + 5
+    while page.sent[-1] != session.STILL_HERE and time.monotonic() < until:
+        time.sleep(0.01)
+    assert page.sent == [session.HOLD, session.STILL_HERE]
+    assert handlers._sessions[sid].pending == ACCEPT["message"]
+    handlers._sessions.clear()
+    keeper.join(5)
+    assert not keeper.is_alive() and handlers._keeper is None  # it ends with the last chat
+
+
+def test_a_reply_overtaken_by_a_new_offer_is_blocked_with_what_support_said(browser):
+    sid = _start()["session_id"]
+    browser.pages[-1].lines += ["Dana", "I can offer a $20 credit. Would that work?"]
+    out = handlers.pre_tool_call("support_chat_send", {"session_id": sid, "message": "OK thanks, I'll wait.", "intent": "inform"})
+    assert out["action"] == "block"
+    assert json.loads(out["message"])["support_said"] == ["Dana: I can offer a $20 credit. Would that work?"]

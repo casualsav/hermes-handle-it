@@ -2,7 +2,11 @@
 
 import json
 
-from support_chat_plugin.session import ACCEPT_OFFER, APPROVE, DECLINE_OFFER, DENY, FOLLOW_UP, HOLD, STOP, ChatSession
+import pytest
+
+from support_chat_plugin.guard import Guard as make_guard
+from support_chat_plugin.session import (ACCEPT_OFFER, APPROVE, DECLINE_OFFER, DENY, FOLLOW_UP, HOLD, KEEP_OPEN_S, STILL_HERE,
+                                         STOP, ChatSession)
 
 
 class Clock:
@@ -474,3 +478,152 @@ def test_a_denied_turn_down_sends_nothing_and_leaves_the_offer_open(tmp_path):
     assert page.sent == [HOLD] and s.pending is None and s.decided == {}
     assert "turn-down was not sent" in s.turns[-1].text
     assert s.before_approval(TURN_DOWN, "decline")[0] == "turn_down"
+
+
+# --- while the user decides --------------------------------------------------------------------
+
+YES_36 = "Yes, I'll take the $36 partial refund."
+
+
+def _approved_after(tmp_path, *lines):
+    """The user approves YES_36 at Hermes's card; meanwhile support says ``lines``."""
+    s, page = _offer_on_the_gate(tmp_path)
+    page.lines += ["Dana", *lines]
+    return s, page, s.send(YES_36, intent="agree", ask=None, max_wait_s=30)
+
+
+def test_a_denial_that_quotes_a_line_about_a_time_out_is_a_denial(tmp_path):
+    """Hermes's CLI puts our own question, support's words included, into the text of a denial."""
+    s, page, clock = session(tmp_path, {})
+    s.wait_for_reply()
+    page.lines += ["Dana", "Sorry, my system timed out. I can offer a 20% partial refund ($36). Would that work for you?"]
+    s.wait_for_reply()
+    _, question = s.before_approval(YES_36, "agree")
+    denied = f"BLOCKED: User denied this potentially dangerous action (matched '{question}'). Do NOT retry this action."
+    assert s.approval_refused(YES_36, denied) == "declined"
+    assert not s.closed and page.sent == [HOLD]
+
+
+@pytest.mark.parametrize("line", ["Actually I can only do $20. Would that work?", "Correction: that would be store credit, ok?",
+                                  "Before I do that, there is a $15 return fee. Shall I continue?",
+                                  "I can process the refund as store credit.", "The refund would be 20% of $36.", "No partial refund, sorry.",
+                                  "Let me know if you'd like the refund and a new plan."])
+def test_a_yes_is_not_sent_when_support_changed_the_offer_meanwhile(tmp_path, line):
+    s, page, out = _approved_after(tmp_path, line)
+    assert YES_36 not in page.sent and out["status"] == "support_spoke"
+    assert out["support_said"] == [f"Dana: {line}"]
+    assert s.before_approval(YES_36, "agree")[0] == "ask"  # the new offer is the user's call again
+    assert line in s.before_approval(YES_36, "agree")[1]
+
+
+def test_a_yes_is_not_sent_into_a_chat_that_ended_meanwhile(tmp_path):
+    s, page, out = _approved_after(tmp_path, "Dana has ended the chat")
+    assert YES_36 not in page.sent and out["status"] == "chat_ended"
+    assert out["support_said"] and "not sent" in out["detail"]
+
+
+@pytest.mark.parametrize("line", ["Sure, take your time.", "Are you still there?", "Would you like me to go ahead?", "Shall I proceed with that?",
+                                  "No problem. Let me know if you'd like the $36 partial refund."])
+def test_a_yes_goes_out_when_support_only_waited_and_the_model_hears_what_was_said(tmp_path, line):
+    s, page, out = _approved_after(tmp_path, line)
+    assert page.sent[-1] == YES_36 and out["approved_by_user"] is True
+    assert f"Dana: {line}" in out.get("said_before_your_message", []) + out["support_said"]
+
+
+def test_what_support_said_around_a_denied_card_reaches_the_model_with_the_next_call(tmp_path):
+    s, page = _offer_on_the_gate(tmp_path)
+    page.lines += ["Dana", "Take your time, the return label is free."]
+    s.attend(), s._clock.sleep(5), s.attend()
+    s.approval_refused(YES_36, "BLOCKED: Action denied by user.")
+    out = s.wait_for_reply(max_wait_s=30)
+    assert out["status"] == "replied" and out["support_said"] == ["Dana: Take your time, the return label is free."]
+    assert s.wait_for_reply(max_wait_s=5)["support_said"] == []
+
+
+def test_an_offer_the_model_has_not_seen_stops_its_next_message(tmp_path):
+    s, page, clock = session(tmp_path, {})
+    s.wait_for_reply()
+    page.lines += ["Dana", "I can offer a $20 credit. Would that work?"]
+    action, text = s.before_approval("OK thanks, I'll wait.", "inform")
+    assert action == "block" and "$20 credit" in text and page.sent == []
+    page.lines += ["Dana", "Or a $25 credit?"]
+    out = s.send("OK thanks, I'll wait.", ask=None)
+    assert out["status"] == "support_spoke" and out["support_said"] == ["Dana: Or a $25 credit?"] and page.sent == []
+
+
+def test_the_card_shows_the_open_offer_and_what_support_said_after_it(tmp_path):
+    s, page, clock = session(tmp_path, {})
+    s.wait_for_reply()
+    page.lines += ["Dana", "I can offer a 20% partial refund ($36). Would that work for you?"]
+    s.wait_for_reply()
+    page.lines += ["Dana", "Take your time."]
+    s.wait_for_reply()
+    _, question = s.before_approval(YES_36, "agree")
+    assert "20% partial refund ($36)" in question and "Take your time." in question
+
+
+# --- nobody at the page: the chat is kept open ----------------------------------------------------
+
+def _attend(s, times=8, step=5.0):
+    for _ in range(times):
+        s.attend()
+        s._clock.sleep(step)
+
+
+@pytest.mark.parametrize("line", ["Are you still there?", "I haven't heard from you, are you still with me?",
+                                  "This chat will close in 2 minutes due to inactivity.", "Hello? Still there?"])
+def test_support_checking_for_somebody_is_answered_while_the_user_decides(tmp_path, line):
+    s, page = _offer_on_the_gate(tmp_path)
+    page.lines += ["Dana", line]
+    _attend(s)
+    assert page.sent == [HOLD, STILL_HERE]
+    assert s.open_offer() and s.pending == YES_36  # it answers nothing
+    assert "yes" not in STILL_HERE.lower() and make_guard().check(STILL_HERE) == []
+
+
+def test_other_lines_and_a_closed_chat_get_no_automatic_answer(tmp_path):
+    s, page = _offer_on_the_gate(tmp_path)
+    page.lines += ["Dana", "Are you still there? Shall I go ahead with the $36?"]
+    _attend(s)
+    assert page.sent == [HOLD]
+    page.lines += ["Chat closed due to inactivity"]
+    _attend(s)
+    assert page.sent == [HOLD] and s.ended
+
+
+def test_a_chat_is_not_kept_open_for_ever_or_answered_over_the_model(tmp_path):
+    s, page, clock = session(tmp_path, {})
+    with s.at_page():
+        s.wait_for_reply()
+    page.lines += ["Dana", "Are you still there?"]
+    _attend(s, times=3)
+    assert page.sent == []  # the model may be about to answer
+    _attend(s, times=6)
+    assert page.sent == [STILL_HERE]
+    for _ in range(4):
+        page.lines += ["Dana", "Are you still there?"]
+        _attend(s, times=1)
+    assert page.sent == [STILL_HERE]  # not at every nudge
+    clock.t += KEEP_OPEN_S
+    page.lines += ["Dana", "Hello, are you still there?"]
+    _attend(s)
+    assert page.sent == [STILL_HERE]
+
+
+def test_a_tool_at_the_page_is_never_interrupted(tmp_path):
+    import threading
+
+    s, page = _offer_on_the_gate(tmp_path)
+    page.lines += ["Dana", "Are you still there?"]
+    with s.at_page():
+        t = threading.Thread(target=_attend, args=(s,))
+        t.start(), t.join(5)
+        assert not t.is_alive() and page.sent == [HOLD]
+
+
+def test_what_was_not_told_survives_a_restart(tmp_path):
+    s, page = _offer_on_the_gate(tmp_path)
+    page.lines += ["Dana", "The label is free."]
+    _attend(s, times=3)
+    again = ChatSession.restore(tmp_path / "chat", page, clock=s._clock, sleep=s._clock.sleep)
+    assert again.wait_for_reply(max_wait_s=5)["support_said"] == ["Dana: The label is free."]

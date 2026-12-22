@@ -259,7 +259,7 @@ def test_a_policy_or_a_finished_refund_is_not_an_offer(line):
 
 def test_a_curly_apostrophe_turns_an_offer_down_like_a_straight_one():
     g = make(heard=["I can offer a 20% partial refund ($36). Would that work for you?"])
-    for text in ("I don’t accept the partial refund. I'd like the full $180.", "Thanks, but I can’t agree to that."):
+    for text in ("I don’t accept the partial refund. I'd like the full $180.", "Thanks, but I can’t agree to that.", "No, that's ok."):
         assert g.check(text) == [], text
     full = make(heard=["I can offer a full refund of $180."])
     assert kinds(full.check("The full refund would be great.")) == ["commitment"]

@@ -125,6 +125,41 @@ def asks_back(message: str) -> bool:
     return not any(ACCEPTISH.search(text[a:b]) for a, b in _sentences(text) if "?" not in text[a:b])
 
 
+# A line that only asks the same thing again, or checks that somebody is there.
+SAME_AGAIN = re.compile(
+    r"(?:[\w .'-]{1,40}: )?\W*(?:(?:hi|hello|hey|so|ok(?:ay)?|sorry)\W+)*(?:"
+    r"(?:would you like|do you want) (?:(?:me|us) )?to (?:go ahead|proceed|continue)(?: with (?:that|this|it))?|"
+    r"(?:shall|should|can|may) (?:i|we) (?:go ahead|proceed|continue)(?: with (?:that|this|it))?|"
+    r"(?:does|would) (?:that|this|it) work(?: for you)?|is (?:that|this|it) (?:ok(?:ay)?|alright|all right|fine)(?: with you)?|"
+    r"(?:are you )?still there|(?:the|this|your) chat will (?:close|end|time out)(?: in \d+ (?:minutes?|seconds?))?(?: due to inactivity)?)\W*", re.I)
+CHANGES = re.compile(
+    r"\d|\b(?:actually|correct(?:ion|ed)?|instead|unfortunately|however|but|only|mistaken?|make (?:that|it)|swap|wrong|not|can't|cannot|"
+    r"won't|unable|except|first|before|also|and)\b", re.I)
+
+
+# Said around an offer without touching it. Taken out before the words left are compared with the offer's own.
+WAITING_TALK = re.compile(
+    r"\bno (?:problem|rush|worries|hurry)\b|\btake your time\b|\bi(?:'ll| will) (?:wait|hold|be here)\b|\bwhen(?:ever)? you(?:'re| are) ready\b|"
+    r"\b(?:just )?let me know (?:if|when|once) (?:you(?:'d| would) like|you want|they(?:'ve| have)? decided?)\b|\bare you still there\b", re.I)
+PLAIN_WORDS = frozenset("i me we us you your the that this it to for with please ok okay sure thanks thank still here go ahead proceed hi hello".split())
+
+
+def restates(text: str, offer: str) -> bool:
+    """Every word support says is one of ``offer``'s own or carries no terms: "Let me know if you'd like me to
+    process the full refund" after that refund was offered."""
+    said = WAITING_TALK.sub(" ", re.sub(r"^[\w .'-]{1,40}: ", "", _fold(text)))
+    known = PLAIN_WORDS | set(re.findall(r"[\w'$€£%.]*[\w%]", _fold(offer).lower()))
+    return all(word in known for word in re.findall(r"[\w'$€£%.]*[\w%]", said.lower()))
+
+
+def may_change_offer(text: str, offer: str) -> bool:
+    """Support said this while the user decided on a reply to ``offer``: may it change what they said yes to? Not a
+    line that asks the same again, says the same again, or has no term, number or turn in it ("Sure, no rush.")."""
+    folded = _fold(text)
+    return (bool(OFFER.search(folded) or CONSENT.search(folded) or CHANGES.search(folded))
+            and not SAME_AGAIN.fullmatch(folded) and not restates(text, offer))
+
+
 REQUEST = re.compile(
     r"(can you (?:confirm|provide|share|give|send|tell)|could you (?:confirm|provide|share|give|send|tell)|"
     r"please (?:confirm|provide|share|send)|what(?:'s| is) (?:your|the)|may i have|i'?ll need|i need your|verify)",
@@ -137,7 +172,7 @@ DETAIL_WORD = re.compile(
     r"social security|security|maiden|expir\w*|employer|salary|income|tax|vat|registration|plate|vin)\b", re.I)
 ASKING = re.compile(
     r"\?|\b(?:please|(?:i|we)(?:'ll| will)? need|provide|share|sharing|enter|verify|confirm|tell me)\b", re.I)
-# Not a request for a detail: "I'll need a moment", and the thing a problem is with ("the issue with your account").
+# In a question REQUEST does not know, not a request for a detail: "I'll need a moment", and the thing a problem is with ("the issue with your account").
 NOT_ASKED = re.compile(
     r"\b(?:i|we)(?:'ll| will)? (?:just )?need (?:(?:an?|one|another|a few|some) (?:more )?(?:moments?|minutes?|seconds?|time)\b|"
     r"to (?:check|look|speak|ask|review)\b)|\b(?:issue|problem|trouble|matter|wrong) with (?:your|the) \w+", re.I)
@@ -337,7 +372,7 @@ class Guard:
         return [Finding("detail", message.strip(), "the support agent asked for a detail that is not on your shareable list")]
 
     def _part_of_a_listed_name(self, text: str) -> bool:
-        """"Rivera" for a listed "Sam Rivera", when support asks for a last name."""
+        """"Rivera" for a listed "Sam Rivera". Asked in REQUEST's own words, only the whole name passes."""
         words = {_norm(w).strip(".") for w in re.split(r"[\s,]+", text)}
         names = [str(v) for k, v in self.allowed.items() if re.search(r"(?:\b|_)name\b", str(k), re.I)]
         return any(len(part) >= 3 and part in words for name in names for part in (_norm(w).strip(".") for w in name.split()))
