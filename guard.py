@@ -48,29 +48,33 @@ AFFIRM = re.compile(
 )
 _THING = r"(?:charge|payment|upgrade|downgrade|renewal|purchase|order)"
 PAYMENT = re.compile(
-    r"\b((?<!had to )(?<!was )(?<!were )(?<!been )(?<!already )pay(?:ing)?|"
-    r"(?:(?<=please )|(?<=to )|(?<=and )|(?<=can )|(?<=may )|(?<=could )|(?<=just )|(?<=yes )|(?<=now )|(?<=ahead )|^\W*|"
-    r"(?<=, ))charge|(?:accept|agree to|approve|(?:ok|okay|fine) with) (?:the|a|that|this)\b[^.?!]{0,20}\b(?:charge|fee|cost|payment)|"
+    r"\b(pay|paying|charge|accept (?:the|a|that|this)\b[^.?!]{0,20}\b(?:fee|cost|payment)|"
     r"purchase (?:it|one|the|this|that|an?|another)|buy|order (?:it|one|the)|upgrade|downgrade|subscribe|unsubscribe|sign (?:me )?up|"
-    r"authori[sz]e|renew|cancel(?:l?ing)?|terminate|close (?:my |the |this )?(?:account|subscription|plan|membership)|"
+    r"authori[sz]e|i approve|renew|cancel(?:l?ing)?|terminate|close (?:my |the |this )?(?:account|subscription|plan|membership)|"
     r"confirm (?:the |my |this )?(?:order|purchase|payment|booking|cancell?ation|subscription|upgrade|downgrade)"
     r"(?! ?(?:number|no\b|#|id\b)))\b",
     re.I,
 )
-# Not a payment or a cancellation: something that went wrong with one ("my upgrade failed"), and a question
-# about one ("is there a fee to cancel?"), which asks support to do nothing.
+# Not a payment or a cancellation: something that went wrong with one ("my upgrade failed"), one of the past ("I had
+# to pay twice"), and a question about one ("is there a fee to cancel?"), which asks support to do nothing.
 WENT_WRONG = re.compile(
     rf"\b(?:the|an?|my|this|that|your) {_THING} (?:\w+ )?(?:failed|didn't|did not|never|wasn't|hasn't|isn't|doesn't|"
-    r"does not|was declined|went wrong|is missing|is wrong)\b", re.I)
+    r"does not|was declined|went wrong|is missing|is wrong)\b|\bhad to pay\b|\b(?:was|were|been) paying\b", re.I)
+# "The duplicate charge": a charge spoken of, unless the sentence takes it ("the charge is fine").
+A_CHARGE = re.compile(r"\b(?:the|an?|this|that|another|duplicate|double|second|wrong|incorrect|unknown|unauthori[sz]ed) charge\b", re.I)
 ASKS_ABOUT = re.compile(
     r"^(?!.*\b(?:please|(?:can|could|would|will) you|go ahead|if (?:so|not))\b)"
     r"\W*(?:(?:and|so|ok(?:ay)?|thanks|also)\W+)*(?:(?:is|are|will|would) there|what(?:'s)?(?! if| about)|how(?! about)|when|"
     r"where|do i|does)\b[^?]*\?\W*$", re.I)
-# One act named more than once: "cancel my plan", "I still want to cancel", "please terminate it".
-CANCELLING = re.compile(r"^(?:cancel|terminat|unsubscrib|close)", re.I)
+# What a cancellation names: "cancel my Acme Cloud subscription". The words end at the first one that joins or ends.
+CANCELLING = re.compile(r"(?:cancel(?:l?ing)?|terminate|close)\b", re.I)
 CANCELLED_THING = re.compile(
-    r"\b(?:(subscription|membership|plan|contract|service|policy)|(account)|(order)|(booking|reservation|trip|flight|hotel)|"
-    r"(appointment)|(delivery))\b", re.I)
+    r"\s+(?:my|our|the|this)((?:\s+(?!(?:and|or|but|so|because|since|as|with|for|from|on|at|now|today|please|thanks?|anyway|"
+    r"immediately|right|if|when|to|before|after|until|plus|also|then|too)\b)[\w'&-]+){1,5})", re.I)
+# Nothing after it but politeness or a reason, so no second thing is cancelled in the same breath.
+NOTHING_ELSE = re.compile(
+    r"(?:\W|\b(?:now|today|please|thanks|thank you|anyway|immediately|right away)\b)*"
+    r"(?:\b(?:because|since)\b(?!.*\b(?:and|or|also|plus|then|too)\b)[^,;:]*)?", re.I)
 # Where a "no" stops applying: "I have no other questions, so please upgrade me" upgrades.
 CLAUSE = re.compile(r"[,;:]|\s(?:so|but|and|then)\s", re.I)
 
@@ -123,27 +127,39 @@ DONE = re.compile(
     r"\b(done|processed|has been|have been|is (?:now )?complete|completed|went through|all set|anything else)\b", re.I)
 # Support asks for a fact, or why: no yes to it agrees to anything.
 WHY = re.compile(r"\bwhy\b(?! (?:not|don't))|\bwhat made you\b", re.I)
+# "Would you like me to check that for you?": the whole question, so nothing else rides along.
 SERVICE = re.compile(
-    r"\b(?:check|look (?:into|at|up)|look (?:it|that|this) up|transfer you|connect you|put you through|escalate|hold|wait|explain)\b", re.I)
+    r"\W*(?:(?:and|so|ok(?:ay)?|thanks|sure|alright)\W+)*(?:would you like me to|do you want me to|shall i|should i) (?:just )?"
+    r"(?:check (?:that|this|it)|look into (?:that|this|it)|look (?:that|this|it) up|(?:transfer|connect) you to (?:\w+ ){1,4}?(?:team|"
+    r"department|agent|specialist|supervisor|manager)|escalate (?:that|this|it))(?: for you)?(?: now)?\W*", re.I)
 _DETAIL_WORD = (
     r"\b(?:name|surname|address|e-?mail|phone|mobile|cell|telephone|number|zip|post ?code|postal code|birth(?:day|date)?|dob|"
     r"speaking (?:to|with)|city|town|state|country|card|account|id|identification|passport|licen[cs]e|user ?name|password|pin|digits|ssn|"
     r"social security|security|maiden|expir\w*|employer|salary|income|tax|vat|registration|plate|vin)\b")
 DETAIL_WORD = re.compile(_DETAIL_WORD, re.I)
+_TOLD = r"(?:which|what|when|where|how (?:long|many|old)|the reason)"
 FACT_QUESTION = re.compile(
-    r"^\W*(?:(?:and|so|ok(?:ay)?|thanks|thank you|sure|alright|great|got it)\W+)*(?:what(?! (?:if|about))|which|when|where|who|"
-    r"how (?:long|many|did|old)|do you have|did you|have you|is (?:this|it) (?:about|for|regarding)|can you tell|could you tell)\b|"
+    r"^\W*(?:(?:and|so|ok(?:ay)?|thanks|thank you|sure|alright|great|got it)\W+)*(?:"
+    r"what(?:'s| is| was) (?:the|your) (?:reason\b|[^?]*" + _DETAIL_WORD + r")|which (?:\w+ )?(?:order|item|product|card|account) (?:is|was|did|do|does|would the)|"
+    r"(?:when|where|who|how) did|when (?:was|were)|how (?:long ago|many|old)|is this (?:about|regarding)|"
+    r"did you (?:receive|get|order|buy|purchase|pay|try|contact|return|send|use|check|see)|"
+    r"have you (?:received|tried|contacted|returned|sent|used|checked)|do you (?:still )?have\b[^?]*" + _DETAIL_WORD + r"|"
+    r"(?:can|could) you tell me " + _TOLD + r")\b|"
     r"\b(?:can|could|may) (?:i|you|we) (?:have|get|share|provide|confirm|send|give)\b[^?]*" + _DETAIL_WORD, re.I)
-
-
-_ASKING = re.compile(r"shall i|should i|do you want|would you like|go ahead", re.I)  # in OFFER, but not an offer by themselves
+# What makes a question for a fact an offer all the same: something new to take, or what they will do with the answer.
+NOT_JUST_A_FACT = re.compile(
+    r"\bcredit(?! card)|\b(?:voucher|coupon|discount|replace|exchange|gift card|upgrade|downgrade|fee|free|repair|rate|deal|offer|new)|"
+    r"\bso (?:that )?(?:i|we)\b|\bto (?:send|issue|process|apply|arrange|credit|refund|give|close|cancel)\b|\bconfirm (?:that )?you\b|"
+    r"\b(?:confirm|for) (?:the|your) cancell?ation\b|\bfor a refund\b", re.I)
 
 
 def _harmless(sentence: str) -> bool:
-    """Asks why, or offers only to check, hold or transfer: nothing the user could lose by a yes."""
-    if WHY.search(sentence):
-        return not PROPOSE.search(sentence)
-    return bool(SERVICE.search(sentence)) and not OFFER.search(_ASKING.sub(" ", sentence))
+    """Asks why, or offers only to check, look into or transfer: nothing the user could lose by a yes."""
+    return bool(SERVICE.fullmatch(sentence)) or bool(WHY.search(sentence) and not PROPOSE.search(sentence))
+
+
+def _asks_a_fact(sentence: str) -> bool:
+    return bool(FACT_QUESTION.search(sentence)) and not NOT_JUST_A_FACT.search(sentence)
 
 
 def is_offer(text: str) -> bool:
@@ -161,19 +177,30 @@ def is_offer(text: str) -> bool:
     if DONE.search(text):
         return False
     questions = [s for s in asked if "?" in s]
-    return bool(questions) and bool(AMOUNT.search(text) or any(not FACT_QUESTION.search(s) for s in questions))
+    return bool(questions) and bool(AMOUNT.search(text) or any(not _asks_a_fact(s) for s in questions))
 
 
-# The kinds of thing an offer gives or takes, for telling support's next words about an accepted offer from new terms.
-KIND = re.compile(
-    r"\b(refund|credit|voucher|coupon|discount|replace|exchange|gift card|upgrade|downgrade|cancel|fee|charge|penalty|"
-    r"free|repair|plan|rate|instead|however|unfortunately)", re.I)
+# "I'll process that refund now": support doing what was accepted. Anything that could be a new term makes it a new offer.
+CARRIES_OUT = re.compile(
+    r"\b(?:i|we)(?:'ll| will|'m going to|'re going to| am going to| are going to) (?:now |just |go ahead and )*"
+    r"(?:process|issue|refund|send|submit|apply|cancel|close|arrange)\b", re.I)
+KIND = re.compile(r"\b(refund|credit|voucher|coupon|discount|replace|exchange|gift card|upgrade|downgrade|cancel|repair|label)", re.I)
+NEW_TERMS = re.compile(
+    r"\?|\d|\b(?:half|part|partial|some|portion|one(?! moment)|two|three|months?|years?|new|another|different|other|instead|only|but|minus|less|"
+    r"except|however|unfortunately|if|once|unless|fee|charge|penalty|free|plan|rate|price|would|could|can|may|might|or)\b", re.I)
+WORKING_DAYS = re.compile(r"\b\d+(?: ?[-–] ?\d+)? (?:business |working )?days\b", re.I)
 
 
-def _terms(text: str) -> set[str]:
-    text = _fold(text)
-    return {re.sub(r"[ ,]|\.00$|\.$", "", m.group()).lower() for m in AMOUNT.finditer(text)} | \
-        {m.group(1).lower() for m in KIND.finditer(text)}
+def _amounts(text: str) -> set[str]:
+    return {re.sub(r"[ ,]|\.00$|\.$", "", m.group()).lower() for m in AMOUNT.finditer(text)}
+
+
+def _carries_out(text: str, offer: str) -> bool:
+    """``text`` only says that support is doing what ``offer`` was: the same thing, no other amount or term."""
+    text, offer = _fold(text), _fold(offer)
+    kinds = {m.group(1).lower() for m in KIND.finditer(text)}
+    return bool(CARRIES_OUT.search(text) and kinds and kinds <= {m.group(1).lower() for m in KIND.finditer(offer)}
+                and _amounts(text) <= _amounts(offer) and not NEW_TERMS.search(AMOUNT.sub(" ", WORKING_DAYS.sub(" ", text))))
 
 
 def asks_back(message: str) -> bool:
@@ -181,7 +208,7 @@ def asks_back(message: str) -> bool:
     text = _fold(message)
     if not text.rstrip().endswith("?") or AFFIRM.search(text) or COUNTER.search(text):
         return False
-    if NEGATION.search(BENIGN.sub(lambda m: " " * len(m.group()), text)):
+    if NEGATION.search(BENIGN.sub(_blank, text)):
         return False
     # "Perfect! Where do I send it back?" takes the offer before it asks.
     return not any(ACCEPTISH.search(text[a:b]) for a, b in _sentences(text) if "?" not in text[a:b])
@@ -196,13 +223,12 @@ ASKING = re.compile(
     r"\?|\b(?:please|(?:i|we)(?:'ll| will)? need|provide|share|sharing|enter|verify|confirm|tell me)\b", re.I)
 # Not a request for a detail: "I'll need a moment", and the thing a problem is with ("the issue with your account").
 NOT_ASKED = re.compile(
-    r"\b(?:i|we)(?:'ll| will)? (?:just )?need (?:an?|one|some|another|to)\b|\b(?:issue|problem|trouble|matter|wrong) with (?:your|the) \w+",
-    re.I)
-# A question about what went wrong, which the user asked Hermes to explain.
+    r"\b(?:i|we)(?:'ll| will)? (?:just )?need (?:(?:an?|one|another|a few|some) (?:more )?(?:moments?|minutes?|seconds?|time)\b|"
+    r"to (?:check|look|speak|ask|review)\b)|\b(?:issue|problem|trouble|matter|wrong) with (?:your|the) \w+", re.I)
+# A question about what went wrong or about the thing itself, which the user asked Hermes to explain.
 PROBLEM = re.compile(
-    r"\bwhat happened\b|\b(?:issue|problem|matter|trouble|wrong)\b|\breason\b|\bmore (?:details|information|info)\b|"
-    r"\bdescribe\b|\bexplain\b|\bphotos?\b|\bpictures?\b", re.I)
-YOURS = re.compile(r"\byours?\b", re.I)
+    r"\bwhat happened\b|\b(?:issue|problem|matter|trouble|wrong)\b|\breason\b|\bmore (?:details|information|info) (?:about|on|regarding) the\b|"
+    r"\bdescribe\b|\bexplain\b|\bphotos?\b|\bpictures?\b|\bthe (?:model|size|colou?r|brand)\b", re.I)
 BIRTH = re.compile(r"\bbirth|\bdob\b|\bborn\b", re.I)
 # A run of digits with up to three spaces, newlines, dots, hyphens or slashes between them; the card is
 # looked for inside it, so a number written next to it does not hide it.
@@ -233,7 +259,7 @@ class Finding:
     text: str  # what was found
     why: str  # one line for the user
     pay: bool = False  # it pays, buys, cancels or authorises: an accepted offer of another kind does not cover it
-    act: str = ""  # what it cancels ("cancel subscription"), so the user is asked once; "" for everything else
+    act: str = ""  # what it cancels ("acme cloud subscription"), so the user is asked once; "" for everything else
 
     def as_dict(self) -> dict:
         return {"kind": self.kind, "text": self.text, "why": self.why}
@@ -280,18 +306,12 @@ def _norm(value: str) -> str:
     return "".join(c for c in plain if c.isalnum() or c in "@.")
 
 
-def _bare(words: set[str]) -> set[str]:
-    return {w.strip(".") for w in words}
-
-
-def _act(sentence: str, pay: "re.Match") -> str:
-    """What a payment match cancels: "cancel subscription", "cancel account", "cancel" when it names nothing;
-    "" when it is not a cancellation (paying and buying are asked about every time)."""
-    if not CANCELLING.match(pay.group()):
-        return ""
-    thing = CANCELLED_THING.search(sentence, pay.start()) or CANCELLED_THING.search(sentence)
-    kinds = ("subscription", "account", "order", "booking", "appointment", "delivery")
-    return "cancel" + (f" {kinds[thing.lastindex - 1]}" if thing else "")
+def _act(sentence: str, pay: "re.Match") -> tuple[str, str]:
+    """What a payment match cancels ("acme cloud subscription") and the words after it; "" when it is not a
+    cancellation or names nothing ("cancel it"): paying, buying and those are asked about every time."""
+    verb = CANCELLING.match(sentence, pay.start())
+    thing = CANCELLED_THING.match(sentence, verb.end()) if verb else None
+    return (" ".join(thing.group(1).lower().split()), sentence[thing.end():]) if thing else ("", "")
 
 
 def _digits(value: str) -> str:
@@ -306,12 +326,16 @@ def _sentences(text: str):
     yield start, len(text)
 
 
+def _blank(m: "re.Match") -> str:
+    return " " * len(m.group())
+
+
 def _negated(sentence: str, at: int) -> bool:
     """A "no" before ``at`` in the same clause."""
     start = 0
     for m in CLAUSE.finditer(sentence, 0, at):
         start = m.end()
-    return bool(NEGATION.search(BENIGN.sub(lambda m: " " * len(m.group()), sentence[start:at])))
+    return bool(NEGATION.search(BENIGN.sub(_blank, sentence[start:at])))
 
 
 @dataclass
@@ -333,16 +357,14 @@ class Guard:
     def offers(self, text: str) -> bool:
         """Support's ``text`` offers something the user has not accepted yet. "I'll process the $180 refund now"
         after a yes to that refund is not a new offer; other terms, or a question, are."""
-        if not is_offer(text):
-            return False
-        if not self.accepted or "?" in _fold(text) or SAY_YES.search(_fold(text)):
-            return True
-        terms = _terms(text)
-        return not any(terms <= _terms(offer) for offer in self.accepted)
+        return is_offer(text) and not any(_carries_out(text, offer) for offer in self.accepted)
 
-    def _approved_act(self, act: str) -> bool:
-        """``act`` was approved before, or names nothing ("please cancel it") while one cancellation was."""
-        return act in self.acts or (act == "cancel" and len(self.acts) == 1)
+    def _approved_act(self, sentence: str, pay: "re.Match") -> bool:
+        """The user approved cancelling this very thing before, and the sentence cancels nothing else."""
+        act, rest = _act(sentence, pay)
+        words = act.split()
+        return bool(act) and bool(NOTHING_ELSE.fullmatch(rest)) and any(
+            words[-1] == old.split()[-1] and set(words) <= set(old.split()) for old in self.acts)
 
     def allowed_values(self) -> list[str]:
         values = [str(v) for v in self.allowed.values() if str(v).strip()]
@@ -429,14 +451,16 @@ class Guard:
         last = NOT_ASKED.sub(" ", said)
         text = _fold(message)
         names_detail = bool(DETAIL_WORD.search(last))
-        asked = (REQUEST.search(last) or ASKING.search(last)) if names_detail else \
-            (REQUEST.search(last) and YOURS.search(last) and not PROBLEM.search(said))
-        if not asked or NEGATION.search(text):
+        asked = REQUEST.search(last) or (names_detail and ASKING.search(last))
+        if not asked or (PROBLEM.search(said) and not names_detail) or NEGATION.search(text):
             return []
-        flat, words = _norm(text), {_norm(w) for w in re.split(r"[\s,]+", text)}
-        for value in self.allowed.values():
-            parts = {_norm(w) for w in re.split(r"[\s,]+", str(value))}
-            if _norm(str(value)) and (_norm(str(value)) in flat or any(len(p) >= 3 and p in _bare(words) for p in _bare(parts))):
+        flat = _norm(text)
+        if any(v and v in flat for v in self.allowed_values()):
+            return []
+        words = {_norm(w).strip(".") for w in re.split(r"[\s,]+", text)}
+        for label, value in self.allowed.items():  # a last name alone, of the name the user listed
+            if re.search(r"\bname\b", str(label), re.I) and \
+                    any(len(part) >= 3 and part in words for part in (_norm(w).strip(".") for w in str(value).split())):
                 return []
         return [Finding("detail", message.strip(), "the support agent asked for a detail that is not on your shareable list")]
 
@@ -479,19 +503,19 @@ class Guard:
             if not sentence.strip():
                 continue
             shown = folded.span(start, end).strip()
+            read = WENT_WRONG.sub(_blank, sentence)
+            if not (AFFIRM.search(read) or ACCEPTISH.search(read)):
+                read = A_CHARGE.sub(_blank, read)
             pays = [] if ASKS_ABOUT.search(sentence) else [
-                m for m in PAYMENT.finditer(WENT_WRONG.sub(lambda m: " " * len(m.group()), sentence))
-                if not _negated(sentence, m.start())]
-            acts = [_act(sentence, m) for m in pays]
-            if pays and (offer_pending or not all(a and self._approved_act(a) for a in acts)):
-                named = {a for a in acts if a != "cancel"} or {"cancel"}
+                m for m in PAYMENT.finditer(read) if not _negated(sentence, m.start())]
+            if pays and (offer_pending or not all(self._approved_act(sentence, m) for m in pays)):
                 out.append(Finding("commitment", shown, "it pays, buys, cancels or authorises something", pay=True,
-                                   act=named.pop() if len(named) == 1 else ""))
+                                   act=_act(sentence, pays[0])[0] if len(pays) == 1 else ""))
                 continue
             if not offer_pending:
                 continue
             affirm = next((m for m in AFFIRM.finditer(sentence) if not _negated(sentence, m.start())), None)
-            negation = NEGATION.search(BENIGN.sub(lambda m: " " * len(m.group()), sentence))
+            negation = NEGATION.search(BENIGN.sub(_blank, sentence))
             # "No, that's ok" and "I can't, please proceed with the full refund" turn it down; "That's not bad, let's go" takes it.
             if affirm and (negation is None or affirm.start() < negation.start()
                            or not (bargains or SAYS_NO.match(BENIGN.sub("", sentence)))):
