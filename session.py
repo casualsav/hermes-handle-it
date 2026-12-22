@@ -37,6 +37,7 @@ STILL_HERE = ("Still here, thank you. I'm waiting on the account holder and will
 WAITING_LINES = (HOLD, STILL_HERE)  # said without the model; they answer nothing support asked
 FOLLOW_UP = ("Thank you for your patience. The account holder has stepped away and can't confirm right now, "
              "so they will follow up with you directly.")
+ONE_AT_A_TIME = {"status": "busy", "detail": "The user is still deciding on another reply in this chat. Nothing was sent; wait for that."}
 QUIET_S = 3.0  # a reply counts once the support side has been quiet this long
 HEARTBEAT_S = 60.0  # how often a long wait tells the user it is still holding
 # Between tool calls (the user deciding, the model thinking or talking to the user) ``attend`` keeps the chat open:
@@ -354,6 +355,8 @@ class ChatSession:
         the user's call on the offer when someone can be asked."""
         if self.ended:
             return "", ""
+        if self._asking:
+            return "block", json.dumps(ONE_AT_A_TIME)
         blocked = self.guard.hard_block(message)
         if blocked:
             self.pending = None
@@ -500,6 +503,8 @@ class ChatSession:
 
     def send(self, message: str, intent: str = "inform", ask: Optional[Ask] = None,
              max_wait_s: float = 240.0) -> dict:
+        if self._asking:
+            return dict(ONE_AT_A_TIME)
         approved = self.pending is not None and self.pending == message
         late = self._overtaken(approved)
         if late:

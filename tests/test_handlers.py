@@ -56,6 +56,10 @@ class FakePage:
         self.fields = list(fields or [])
         self.composer = composer and not self.fields
         self.form_stays = form_stays
+        self.moved_to = self.moved_text = self.away = ""
+
+    def turned_away(self):
+        return self.away
 
     def _form_done(self):
         return self.filled is not None and not self.form_stays
@@ -349,3 +353,30 @@ def test_a_reply_overtaken_by_a_new_offer_is_blocked_with_what_support_said(brow
     out = handlers.pre_tool_call("support_chat_send", {"session_id": sid, "message": "OK thanks, I'll wait.", "intent": "inform"})
     assert out["action"] == "block"
     assert json.loads(out["message"])["support_said"] == ["Dana: I can offer a $20 credit. Would that work?"]
+
+
+def test_a_site_that_turns_the_browser_away_is_reported_as_that(browser):
+    browser.next_page = FakePage(composer=False)
+    browser.next_page.away = "HTTP 403"
+    out = _start()
+    assert "did not let the chat browser in (HTTP 403)" in out["error"] and "login" not in out["error"]
+    assert browser.pages[-1].closed
+
+
+def test_a_chat_with_a_page_of_its_own_is_the_one_reopened_after_a_restart(browser):
+    browser.next_page = FakePage()
+    browser.next_page.moved_to, browser.next_page.moved_text = "https://chat.test/room", "Live chat"
+    assert handlers._sessions[_start()["session_id"]].url == "https://chat.test/room"
+
+
+def test_a_chat_that_may_not_be_reopened_says_why_and_leaves_no_page_open(browser):
+    sid = _start()["session_id"]
+    handlers._sessions.pop(sid).save()
+    browser.next_page = FakePage()
+
+    def refuse(**_):
+        raise handlers.Refused("Stopped loading https://chat.test/: it leads to a private address.")
+
+    browser.next_page.find_composer = refuse
+    out = json.loads(handlers.wait({"session_id": sid}))
+    assert "it leads to a private address" in out["error"] and browser.pages[-1].closed

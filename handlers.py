@@ -180,7 +180,11 @@ def _session(session_id: str, hermes_session: Optional[str]) -> ChatSession:
         if state.get("closed"):
             raise LookupError(f"Support chat {sid} is already closed; its transcript is in {folder}.")
         page = _get_browser().open(state["url"])
-        page.find_composer(open_chat=True)
+        try:
+            page.find_composer(open_chat=True)
+        except Exception:
+            page.close()
+            raise
         live = ChatSession.restore(folder, page)
         live.turns.append(Turn("note", "Reopened the chat after a restart."))
         with _lock:
@@ -266,11 +270,20 @@ def start(args: dict, parent_agent=None, **hermes) -> str:
     before = page.text()
     allowed = {str(k): str(v) for k, v in shareable.items()}
     filled: Optional[list] = None
-    if not page.find_composer(open_chat=True):
+    try:
+        found = page.find_composer(open_chat=True)
+    except Refused as exc:
+        page.close()
+        return _err(f"{exc} The chat browser only opens public web addresses; tell the user.")
+    if page.moved_to:  # the chat has a page of its own; a restart reopens that one
+        url, before = page.moved_to, page.moved_text
+        progress(f"The chat opened at {url}")
+    if not found:
         fields = page.prechat_fields()
         if not fields:
+            why = _no_box(page)
             page.close()
-            return _err(NO_BOX + SIGN_IN)
+            return _err(why)
         values, missing = prechat.plan(fields, allowed)
         # Only details on the user's shareable list go into the form, so it needs no approval question.
         values = {str(k): v for k, v in values.items() if v in allowed.values()}
@@ -280,6 +293,7 @@ def start(args: dict, parent_agent=None, **hermes) -> str:
         page.fill_prechat(values)
         if not page.find_composer(open_chat=False):
             still = page.prechat_fields()
+            why = _no_box(page)
             page.close()
             left = [f["label"] for f in still if f.get("label") and f["label"] not in values]
             if left:
@@ -287,7 +301,7 @@ def start(args: dict, parent_agent=None, **hermes) -> str:
             if still:
                 return _err("Filled the chat's pre-chat form with the shareable details but it did not open the "
                             "chat; it may have turned a detail down. Tell the user.")
-            return _err(NO_BOX + SIGN_IN)
+            return _err(why)
         filled = list(values)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     session = ChatSession(page, url, task, allowed, [str(v) for v in never], folder=Path(), baseline=before)
@@ -315,6 +329,16 @@ def start(args: dict, parent_agent=None, **hermes) -> str:
 
 NO_BOX = ("Opened the page but found no chat message box, even after trying a chat button. "
           "The chat may need a login. ")
+
+
+def _no_box(page) -> str:
+    away = page.turned_away()
+    if not away:
+        return NO_BOX + SIGN_IN
+    return (f"The company's site did not let the chat browser in ({away}). That is the site's choice: do not try to get "
+            "around it, and do not retry this address. Tell the user, and offer what is left: another page of the company "
+            "with its chat, its support phone line (support_call_start, where calls are set up), or the user opening "
+            "the chat themselves.")
 
 
 def _needs_details(labels: list, typed: bool) -> str:
