@@ -43,6 +43,7 @@ HEARTBEAT_S = 60.0  # how often a long wait tells the user it is still holding
 MODEL_TURN_S = 20.0  # the model gets this long to answer "are you still there?" itself
 KEEP_EVERY_S = 45.0  # never answers it more often than this
 KEEP_OPEN_S = 1800.0  # and stops this long after the last tool call
+SHOWN_MAX = 8  # how much of what support said an approval question repeats
 # Support asked something just before our message went out: how long its answer to our message is waited for.
 ASKED_BEFORE_S = 20.0
 
@@ -77,14 +78,18 @@ class ChatSession:
         # can say the gate's yes was for it.
         self.pending: Optional[str] = None
         self.pending_offer: Optional[tuple[str, str]] = None  # (offer, "accept" or "decline") the pending reply gives
-        self.deciding: list[str] = []  # what support had said when the user was last asked: its open offer, its last line
+        self.deciding: list[str] = []  # what support had said when the user was last asked, in its order
+        self._deciding_on = ""  # the line of it the reply answers: the open offer, or the last
         self.decided: dict = {}  # offer text -> "accept" or "decline", the user's call on it
         self.untold: list[str] = []  # what support said that no tool result has told the model yet
+        self._asked_at = 0  # how many turns there were when the user was last asked: they saw nothing after
         # What the page showed before the chat opened: anything after it is the chat.
         self._lines = reader.lines_of(baseline if baseline is not None else page.text()) if page is not None else []
         self._clock, self._sleep, self._poll = clock, sleep, poll_s
         self._shots = 0
         self._busy = threading.RLock()
+        self._holder: Optional[int] = None  # the thread of the tool call or hook that holds the page
+        self._asking = False  # the plugin itself is asking the user
         self._touched = clock()  # when a tool call was last at the page
         self._glimpse: tuple[list[str], float] = ([], 0.0)  # what ``attend`` saw last, and since when
         self._nudged = False  # support asked whether anyone is there, and nobody has answered
@@ -95,11 +100,25 @@ class ChatSession:
     def at_page(self):
         """Held by a tool call or hook while it works in the chat, so ``attend`` stays out of its way."""
         with self._busy:
-            self._touched = self._clock()
+            self._touched, self._holder = self._clock(), threading.get_ident()
             try:
                 yield self
             finally:
-                self._touched = self._clock()
+                self._touched, self._holder = self._clock(), None
+
+    def _ask(self, ask: Ask, question: str, choices: list) -> Optional[str]:
+        """The user may take minutes: meanwhile the page is ``attend``'s."""
+        held, self._asking = self._holder == threading.get_ident(), True
+        if held:
+            self._holder = None
+            self._busy.release()
+        try:
+            return ask(question, choices)
+        finally:
+            if held:
+                self._busy.acquire()
+                self._holder = threading.get_ident()
+            self._asking = False
 
     # --- persistence ---------------------------------------------------------------------
 
@@ -141,7 +160,7 @@ class ChatSession:
         (people send several bubbles), or ``max_wait_s`` passes, or the chat ends. A wait that
         ends with nothing said is not a failure: the caller waits again, as long as it takes. What support
         said since the last result (while the user decided) counts as said."""
-        untold = self._tell()
+        untold = self.untold
         start = self._clock()
         last_text: list[str] = self._lines
         last_change = start
@@ -172,7 +191,7 @@ class ChatSession:
                 self.progress(f"Still holding the support chat ({int(now - start)}s without a reply).")
             self._sleep(self._poll)
         self._hear(heard, last_text)
-        heard = untold + heard
+        heard = self._tell() + heard
         shot = self._shoot() if heard else None
         self.save()
         status = "chat_ended" if self.ended else ("replied" if heard else "still_waiting")
@@ -228,7 +247,7 @@ class ChatSession:
             if said:
                 self._nudged = (reader.asks_if_there(said) and not any(is_offer(line) for line in said))
                 self.save()
-            model_has_it = self.pending is None and now - self._touched < MODEL_TURN_S
+            model_has_it = self.pending is None and not self._asking and now - self._touched < MODEL_TURN_S
             if self._nudged and not self.ended and not model_has_it and now - self._kept_at >= KEEP_EVERY_S:
                 self._nudged, self._kept_at = False, now
                 self._type(STILL_HERE)
@@ -239,11 +258,11 @@ class ChatSession:
         """Why a reply may not go out any more: the chat ended, or support made an offer the model has not seen.
         For a reply the user ``approved``, anything that may change what they said yes to. None: it may go."""
         self._catch_up()
-        offer = self.deciding[0] if self.deciding else ""
+        offer = self._deciding_on
         if self.ended:
             status, why = "chat_ended", "The chat ended before this reply went out, so it was not sent. Call support_chat_end."
-        elif any(may_change_offer(line, offer) if approved else is_offer(line) and not restates(line, offer)
-                 for line in self.untold):
+        elif (any(may_change_offer(t.text, offer) for t in self.turns[self._asked_at:] if t.who == "support") if approved
+              else any(is_offer(line) and not restates(line, offer) for line in self.untold)):
             status, why = "support_spoke", (
                 "Support said this before your reply went out, so it was not sent"
                 + (" although the user approved it. " if approved else ". ")
@@ -300,7 +319,7 @@ class ChatSession:
         question = _question(self.deciding, message, findings)
         self._hold()
         self.progress("Waiting for your OK before replying.")
-        answer = ask(question, [APPROVE, DENY, STOP])
+        answer = self._ask(ask, question, [APPROVE, DENY, STOP])
         self.approvals.append({"asked": question, "answer": answer})
         self.turns.append(Turn("note", f"Asked you: {_reasons(findings)}. You answered: {answer or 'no answer'}"))
         late = self._overtaken(approved=True) if answer == APPROVE else self._catch_up()
@@ -354,7 +373,7 @@ class ChatSession:
             self.pending, self.pending_offer = message, (offer, "decline")
             self.progress("Support made an offer: waiting for your call.")
             self.save()
-            return "turn_down", "\n".join(_offer_lines(offer, message, False)
+            return "turn_down", "\n".join(_offer_lines(self.deciding, offer, message, False)
                                            + ["Allow sends this reply; deny sends nothing and the offer stays open."])
         accepting = intent in ("agree", "pay") or bool(self.guard.commitments(message))
         self._hold()
@@ -414,10 +433,18 @@ class ChatSession:
                                            "asked you anyway."))
 
     def _to_decide(self) -> Optional[str]:
-        """Support's open offer, noted with what it said last as what the user is about to decide on."""
+        """Support's open offer, noted with everything support said since our last real reply, in its order: what the
+        user decides on. An offer often comes in two bubbles ("I can offer $50." "Would that work?")."""
         offer = self.open_offer()
-        last = next((t.text for t in reversed(self.turns) if t.who == "support"), "")
-        self.deciding = [said for said in dict.fromkeys([offer or last, last]) if said]
+        said: list[str] = []
+        for t in reversed(self.turns):
+            if t.who == "you" and t.text not in WAITING_LINES and not _just_asking(t.text) and said:
+                break
+            if t.who == "support":
+                said.insert(0, t.text)
+        self.deciding = said[-SHOWN_MAX:] if offer is None or offer in said[-SHOWN_MAX:] else [offer, *said[1 - SHOWN_MAX:]]
+        self._deciding_on = offer or (said[-1] if said else "")
+        self._asked_at = len(self.turns)
         return offer
 
     def open_offer(self) -> Optional[str]:
@@ -432,13 +459,13 @@ class ChatSession:
     def _offer_call(self, offer: str, message: str, accepting: bool, findings: list, ask: Ask) -> tuple[bool, dict]:
         """Every offer is the user's call, whichever way the model leans: ask about the offer itself."""
         self._hold()
-        offered, reply = _offer_lines(offer, message, accepting)
-        lines = [offered, "Accept it?", reply]
+        *said, reply = _offer_lines(self.deciding, offer, message, accepting)
+        lines = [*said, "Accept it?", reply]
         details = [f for f in findings if f.kind == "detail"]
         if details:
             lines.append("That reply also shares " + _reasons(details) + ".")
         self.progress("Support made an offer: waiting for your call.")
-        answer = ask("\n".join(lines), [ACCEPT_OFFER, DECLINE_OFFER, STOP])
+        answer = self._ask(ask, "\n".join(lines), [ACCEPT_OFFER, DECLINE_OFFER, STOP])
         self.approvals.append({"asked": "\n".join(lines), "answer": answer})
         self.turns.append(Turn("note", f"Asked you about the offer. You answered: {answer or 'no answer'}"))
         late = self._overtaken(approved=True) if answer in (ACCEPT_OFFER, DECLINE_OFFER) else self._catch_up()
@@ -559,8 +586,8 @@ def _just_asking(message: str) -> bool:
     return asks_back(message)
 
 
-def _offer_lines(offer: str, message: str, accepting: bool) -> list[str]:
-    return [f"Support offered: \"{offer}\"",
+def _offer_lines(said: list[str], offer: str, message: str, accepting: bool) -> list[str]:
+    return [*(f"Support {'offered' if line == offer else 'said'}: \"{line}\"" for line in said),
             f"If you {'accept' if accepting else 'turn it down'}, I'll reply: \"{message}\""]
 
 

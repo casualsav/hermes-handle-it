@@ -5,6 +5,7 @@ import json
 import pytest
 
 from support_chat_plugin.guard import Guard as make_guard
+from support_chat_plugin.guard import may_change_offer
 from support_chat_plugin.session import (ACCEPT_OFFER, APPROVE, DECLINE_OFFER, DENY, FOLLOW_UP, HOLD, KEEP_OPEN_S, STILL_HERE,
                                          STOP, ChatSession)
 
@@ -507,7 +508,8 @@ def test_a_denial_that_quotes_a_line_about_a_time_out_is_a_denial(tmp_path):
 @pytest.mark.parametrize("line", ["Actually I can only do $20. Would that work?", "Correction: that would be store credit, ok?",
                                   "Before I do that, there is a $15 return fee. Shall I continue?",
                                   "I can process the refund as store credit.", "The refund would be 20% of $36.", "No partial refund, sorry.",
-                                  "Let me know if you'd like the refund and a new plan."])
+                                  "Let me know if you'd like the refund and a new plan.", "That is no longer available.",
+                                  "Sorry, that isn't possible.", "Let me know if you'd like the $36 for the jacket."])
 def test_a_yes_is_not_sent_when_support_changed_the_offer_meanwhile(tmp_path, line):
     s, page, out = _approved_after(tmp_path, line)
     assert YES_36 not in page.sent and out["status"] == "support_spoke"
@@ -523,7 +525,7 @@ def test_a_yes_is_not_sent_into_a_chat_that_ended_meanwhile(tmp_path):
 
 
 @pytest.mark.parametrize("line", ["Sure, take your time.", "Are you still there?", "Would you like me to go ahead?", "Shall I proceed with that?",
-                                  "No problem. Let me know if you'd like the $36 partial refund."])
+                                  "No problem. Let me know if you'd like me to process the 20% partial refund."])
 def test_a_yes_goes_out_when_support_only_waited_and_the_model_hears_what_was_said(tmp_path, line):
     s, page, out = _approved_after(tmp_path, line)
     assert page.sent[-1] == YES_36 and out["approved_by_user"] is True
@@ -627,3 +629,80 @@ def test_what_was_not_told_survives_a_restart(tmp_path):
     _attend(s, times=3)
     again = ChatSession.restore(tmp_path / "chat", page, clock=s._clock, sleep=s._clock.sleep)
     assert again.wait_for_reply(max_wait_s=5)["support_said"] == ["Dana: The label is free."]
+
+
+def test_an_offer_put_together_differently_from_its_own_words_is_a_new_one():
+    offer = "Dana: I can refund $36 to your card, or give $50 as store credit."
+    for line in ("I can give $36 as store credit.", "Let me know if you'd like the $36 with store credit.", "Let me know if you'd like $50 to your card."):
+        assert may_change_offer(line, offer), line
+    assert not may_change_offer("Let me know if you'd like the store credit.", offer)
+
+
+def test_what_the_card_showed_does_not_stop_the_yes_it_got(tmp_path):
+    s, page = _offer_on_the_gate(tmp_path)
+    s.approval_refused(YES_36, "BLOCKED: Action denied by user.")
+    page.lines += ["Dana", "That is only valid today.", "Take your time."]
+    _, question = s.before_approval(YES_36, "agree")
+    assert "only valid today" in question and "20% partial refund" in question  # the user decides knowing all of it
+    assert s.send(YES_36, intent="agree", ask=None, max_wait_s=5)["approved_by_user"] is True and page.sent[-1] == YES_36
+
+
+def test_the_turn_down_card_shows_what_support_said_after_the_offer(tmp_path):
+    s, page = _offer_on_the_gate(tmp_path)
+    s.approval_refused(YES_36, "BLOCKED: Failed to send approval request to user.")
+    page.lines += ["Dana", "That is only valid today."]
+    action, question = s.before_approval(TURN_DOWN, "decline")
+    assert action == "turn_down" and "$36" in question and "only valid today" in question
+
+
+def test_the_chat_is_kept_open_while_the_plugin_itself_asks(tmp_path):
+    import threading
+
+    s, page, clock = session(tmp_path, {})
+    s.wait_for_reply()
+    page.lines += ["Dana", "I can offer a 20% partial refund ($36). Would that work for you?"]
+    s.wait_for_reply()
+
+    def ask(question, choices):
+        page.lines += ["Dana", "Are you still there?"]
+        t = threading.Thread(target=_attend, args=(s,))
+        t.start(), t.join(5)
+        return ACCEPT_OFFER
+
+    with s.at_page():
+        out = s.send(YES_36, intent="agree", ask=ask, max_wait_s=5)
+        t = threading.Thread(target=_attend, args=(s,))  # the page is the tool's own again
+        page.lines += ["Dana", "Are you still there?"]
+        t.start(), t.join(5)
+    assert page.sent == [HOLD, STILL_HERE, YES_36] and out["approved_by_user"] is True
+
+
+def test_what_support_said_is_not_lost_when_the_page_cannot_be_read(tmp_path, monkeypatch):
+    s, page = _offer_on_the_gate(tmp_path)
+    page.lines += ["Dana", "The label is free."]
+    _attend(s, times=3)
+    with monkeypatch.context() as m:
+        m.setattr(page, "text", lambda: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            s.wait_for_reply(max_wait_s=5)
+    assert s.wait_for_reply(max_wait_s=5)["support_said"] == ["Dana: The label is free."]
+
+
+@pytest.mark.parametrize("intent, reply", [("agree", "Yes, the $50 works."), ("decline", "No thanks, I'd like a full refund.")])
+def test_the_question_shows_all_support_said_since_our_last_reply_in_its_order(tmp_path, intent, reply):
+    s, page = _offer_on_the_gate(tmp_path)
+    s.approval_refused(YES_36, "BLOCKED: Failed to send approval request to user.")
+    s.send("Is that all you can do?", ask=None, max_wait_s=5)
+    page.lines += ["Dana", "Let me ask my lead.", "I can offer a $50 refund.", "Would that work?", "It is a one-time thing."]
+    assert s.wait_for_reply()["status"] == "replied"
+    _, question = s.before_approval(reply, intent)
+    places = [question.index(line) for line in ("($36)", "my lead", "$50 refund", "Would that work?", "one-time", reply)]
+    assert places == sorted(places)
+
+
+def test_a_changed_offer_a_parallel_wait_already_told_still_stops_the_yes(tmp_path):
+    s, page = _offer_on_the_gate(tmp_path)
+    page.lines += ["Dana", "Actually I can only do $20."]
+    assert "Dana: Actually I can only do $20." in s.wait_for_reply(max_wait_s=5)["support_said"]
+    out = s.send(YES_36, intent="agree", ask=None, max_wait_s=5)
+    assert out["status"] == "support_spoke" and YES_36 not in page.sent
