@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import reader
-from .guard import PAYMENT, Finding, Guard, asks_back
+from .guard import PAYMENT, Finding, Guard, asks_back, is_offer
 
 # ask(question, choices) -> the user's answer (a choice or typed text), or None when nobody answered
 Ask = Callable[[str, list], Optional[str]]
@@ -64,7 +64,6 @@ class ChatSession:
         # can say the gate's yes was for it.
         self.pending: Optional[str] = None
         self.pending_offer: Optional[tuple[str, str]] = None  # (offer, "accept" or "decline") the pending reply gives
-        self.pending_findings: list[Finding] = []  # what the pending reply needed the user's OK for
         self.decided: dict = {}  # offer text -> "accept" or "decline", the user's call on it
         # What the page showed before the chat opened: anything after it is the chat.
         self._lines = reader.lines_of(baseline if baseline is not None else page.text()) if page is not None else []
@@ -81,7 +80,7 @@ class ChatSession:
             "private": self.guard.private, "heard": self.guard.heard, "turns": [asdict(t) for t in self.turns],
             "sent": self.sent, "approvals": self.approvals, "ended": self.ended, "closed": self.closed,
             "lines": self._lines, "shots": self._shots, "decided": self.decided,
-            "answered": self.guard.answered, "accepted": self.guard.accepted, "acts": self.guard.acts,
+            "answered": self.guard.answered,
         }
         tmp = self.folder / "session.json.tmp"
         tmp.write_text(json.dumps(state, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -95,7 +94,6 @@ class ChatSession:
         s.page = page
         s.guard.heard = list(state["heard"])
         s.guard.answered = state.get("answered", 0)
-        s.guard.accepted, s.guard.acts = list(state.get("accepted") or []), list(state.get("acts") or [])
         s.turns = [Turn(**t) for t in state["turns"]]
         s.sent = list(state["sent"])
         s.approvals = list(state["approvals"])
@@ -190,7 +188,7 @@ class ChatSession:
             return self._offer_call(offer, message, accepting, findings, ask)
         if not findings:
             if accepted:
-                self._took(offer)
+                self.decided.pop(offer)
             return True, {}
         if ask is None:
             return False, {
@@ -209,9 +207,11 @@ class ChatSession:
         # Whatever support said while the user decided goes into the transcript first.
         self.wait_for_reply(max_wait_s=0)
         if answer == APPROVE:
-            self._approved(findings)
-            if accepted or (offer and accepting):
-                self._took(offer)
+            for f in findings:
+                if f.kind == "detail":
+                    self.guard.allowed[f"approved {len(self.guard.allowed) + 1}"] = f.text
+            if accepted:
+                self.decided.pop(offer, None)
             return True, {"approved_by_user": True}
         self.save()
         if answer == STOP:
@@ -247,14 +247,14 @@ class ChatSession:
                 self.pending = None
                 return "", ""
             self._hold()
-            self.pending, self.pending_offer, self.pending_findings = message, (offer, "decline"), []
+            self.pending, self.pending_offer = message, (offer, "decline")
             self.progress("Support made an offer: waiting for your call.")
             self.save()
             return "turn_down", "\n".join(_offer_lines(offer, message, False)
                                            + ["Allow sends this reply; deny sends nothing and the offer stays open."])
         accepting = intent in ("agree", "pay") or bool(self.guard.commitments(message))
         self._hold()
-        self.pending, self.pending_findings = message, findings
+        self.pending = message
         self.pending_offer = (offer, "accept") if offer and accepting else None
         last = next((t.text for t in reversed(self.turns) if t.who == "support"), "")
         self.progress("Waiting for your OK before replying.")
@@ -313,22 +313,9 @@ class ChatSession:
         for t in reversed(self.turns):
             if t.who == "you" and t.text != HOLD and not _just_asking(t.text):
                 return None
-            if t.who == "support" and self.guard.offers(t.text):
+            if t.who == "support" and is_offer(t.text):
                 return t.text
         return None
-
-    def _approved(self, findings: list) -> None:
-        """The user said yes to a reply with these findings: a detail in it may be said again in this chat, and
-        what it cancels is not asked about again."""
-        for f in findings:
-            if f.kind == "detail":
-                self.guard.allowed[f"approved {len(self.guard.allowed) + 1}"] = f.text
-        self.guard.approve(findings)
-
-    def _took(self, offer: str) -> None:
-        """The user accepted ``offer``: support carrying it out is not a new one."""
-        self.decided.pop(offer, None)
-        self.guard.accepted.append(offer)
 
     def _offer_call(self, offer: str, message: str, accepting: bool, findings: list, ask: Ask) -> tuple[bool, dict]:
         """Every offer is the user's call, whichever way the model leans: ask about the offer itself."""
@@ -345,8 +332,6 @@ class ChatSession:
         self.wait_for_reply(max_wait_s=0)
         if answer == ACCEPT_OFFER:
             if accepting:
-                self._approved(findings)
-                self._took(offer)
                 return True, {"approved_by_user": True}
             self.decided[offer] = "accept"
             self.save()
@@ -390,9 +375,6 @@ class ChatSession:
             else:
                 self.approvals.append({"asked": message, "answer": "approved"})
                 self.turns.append(Turn("note", "You approved this reply."))
-                self._approved(self.pending_findings)
-                if call == "accept":
-                    self._took(offer)
                 info = {"approved_by_user": True}
             self.wait_for_reply(max_wait_s=0)  # what support said while you decided
         else:
