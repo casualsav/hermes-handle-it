@@ -73,7 +73,6 @@ ARGS = {"phone_number": "+1 (800) 555-0142", "company": "Northwind Outfitters",
 
 def _run(user, **extra):
     args = {**ARGS, **extra}
-    # Hermes runs the hook, asks the user at its approval gate, and runs the tool only on a yes.
     _approve("support_call_start", args)
     out = json.loads(phone_tools.start(args, parent_agent=user))
     sid = out["session_id"]
@@ -87,13 +86,11 @@ def test_offer_on_the_call_comes_back_for_approval_and_outcome_is_saved(standin)
     sid, out = _run(user)
     call = next(iter(standin.calls.values()))
 
-    # one ask placed one call, through the phone menu by intent, with only the allowed details
     assert len(standin.calls) == 1
     assert call.payload["ivr_mode"] is True and "precall_dtmf_sequence" not in call.payload
     assert "order number: 1234" in call.payload["task"] and "+14155550199" not in json.dumps(call.payload)
     assert "fails, times out or returns no decision" in call.payload["task"]  # a failed tool call agrees to nothing
 
-    # both offers reached the user before the agent answered them
     assert len(user.asked) == 2
     assert "$36" in user.asked[0] and "$180" in user.asked[1]
     assert [c["got"]["decision"] for c in call.tool_calls] == ["declined", "accepted"]

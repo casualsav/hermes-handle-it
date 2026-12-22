@@ -38,8 +38,6 @@ def test_the_approval_question_goes_through_hermess_clarify_tool(monkeypatch):
                                                           "choices": ["Accept", "Decline"]}]})]
 
 
-# --- the tools and hooks against a fake browser -----------------------------------------------
-
 NAME = {"label": "Name", "type": "text", "required": True, "options": []}
 EMAIL = {"label": "Email", "type": "email", "required": True, "options": []}
 TOPIC = {"label": "Topic", "type": "select", "required": False, "options": ["Billing", "Orders"]}
@@ -337,7 +335,6 @@ def test_the_hook_never_reopens_a_chat_that_is_not_live(browser, monkeypatch):
 
 
 def test_a_denied_reply_keeps_the_chat_and_an_unanswered_one_closes_it(browser):
-    """Characterization: holds today."""
     sid = _start()["session_id"]
     args = {"session_id": sid, **ACCEPT}
     assert handlers.pre_tool_call("support_chat_send", args)["action"] == "approve"
@@ -442,7 +439,6 @@ def _declared(key):
 
 
 def test_register_provides_exactly_what_plugin_yaml_declares(make_ctx, monkeypatch):
-    """Characterization: holds today."""
     monkeypatch.setattr(handlers, "_ctx", None)
     ctx = make_ctx()
 

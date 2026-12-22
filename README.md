@@ -144,6 +144,7 @@ bland.py      bland.ai's call API: place, read, stop
 phone.py      a support call: its instructions, the approval bridge, transcript and check
 phone_tools.py the three call tools
 demo/         the stand-in shop, its server, and the recording script
+checks/       comments.py: refuses comments that restate the code, tell its history or excuse a problem
 ```
 
 ## Development
@@ -153,6 +154,8 @@ pip install pytest "playwright>=1.40,<2" && python -m playwright install chromiu
 python -m pytest tests      # tests/test_demo_shop.py drives the real demo shop in Chromium
 hermes plugins validate .
 ```
+
+A comment here says why the code is the way it is. The tests run `python checks/comments.py`, which refuses the ones that restate the code, tell its history or excuse a problem. When it stops you, fix what the comment was covering for; rewording it to pass leaves the problem in.
 
 The plugin's name is set once, in `plugin.yaml` (`name:`); the data folder follows it.
 

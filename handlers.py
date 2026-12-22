@@ -90,9 +90,6 @@ def shutdown() -> None:
             _browser = None
 
 
-# --- reaching the user ------------------------------------------------------------------------
-
-
 def _asker(parent_agent):
     """A blocking question to the user through Hermes's own clarify surface, or None where nobody
     can answer. ``parent_agent`` is the running agent Hermes passes to the tool."""
@@ -148,9 +145,6 @@ def _progress(hermes_session: Optional[str]):
                 pass
 
     return say
-
-
-# --- sessions ---------------------------------------------------------------------------------
 
 
 def _folder_for(session_id: str) -> Optional[Path]:
@@ -237,9 +231,6 @@ def _keep_chats_open() -> None:
         if _keeper is None:
             _keeper = threading.Thread(target=run, name="support-chat-keeper", daemon=True)
             _keeper.start()
-
-
-# --- tools ------------------------------------------------------------------------------------
 
 
 def start(args: dict, parent_agent=None, **hermes) -> str:
@@ -518,8 +509,6 @@ def _closing(live: dict, owners: dict, hermes_session: Optional[str]) -> tuple[l
         owners.pop(k, None)
     return [live.pop(k) for k in mine], not live
 
-
-# --- schemas ----------------------------------------------------------------------------------
 
 SIGN_IN = (
     "When the chat needs the user signed in: this plugin shares Hermes's own browser when Hermes's "

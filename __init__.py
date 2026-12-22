@@ -12,24 +12,16 @@ from . import consent, handlers, phone_tools
 
 def register(ctx) -> None:
     handlers.bind(ctx)
-    for schema, handler, emoji in handlers.TOOLS:
-        ctx.register_tool(
-            name=schema["name"],
-            toolset="support_chat",
-            schema=schema,
-            handler=handler,
-            description=schema["description"],
-            emoji=emoji,
-        )
-    for schema, handler, emoji in phone_tools.TOOLS:
-        ctx.register_tool(
-            name=schema["name"],
-            toolset="support_call",
-            schema=schema,
-            handler=handler,
-            description=schema["description"],
-            emoji=emoji,
-        )
+    for toolset, tools in (("support_chat", handlers.TOOLS), ("support_call", phone_tools.TOOLS)):
+        for schema, handler, emoji in tools:
+            ctx.register_tool(
+                name=schema["name"],
+                toolset=toolset,
+                schema=schema,
+                handler=handler,
+                description=schema["description"],
+                emoji=emoji,
+            )
     ctx.register_hook("pre_llm_call", handlers.pre_llm_call)
     ctx.register_hook("pre_llm_call", consent.pre_llm_call)
     ctx.register_hook("pre_tool_call", handlers.pre_tool_call)

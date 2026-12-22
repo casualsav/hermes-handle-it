@@ -214,7 +214,7 @@ HOLDING = re.compile(
 @dataclass
 class Finding:
     kind: str  # "detail" or "commitment"
-    text: str  # what was found
+    text: str
     why: str  # one line for the user
     pay: bool = False  # it pays, buys, cancels or authorises: an accepted offer of another kind does not cover it
 
